@@ -9,9 +9,12 @@
 from __future__ import annotations
 
 import inspect
+from pathlib import Path
+
+import pytest
 
 from apps.agent_harness.runtime.run_manager import AgentRunManager
-from apps.agent_harness.sandbox.docker_runner import DockerSandboxRunner
+from apps.agent_harness.sandbox.docker_runner import DockerSandboxRunner, SandboxSecurityError
 from apps.common.config import get_settings
 from apps.common.crypto import hash_password, verify_password
 from apps.common.db import InMemoryRepository, PostgresRepository, compute_text_embedding
@@ -83,3 +86,29 @@ def test_postgres_and_memory_repository_interface_parity_and_embedding_dim() -> 
 
     emb = compute_text_embedding("一线城市差旅酒店标准")
     assert len(emb) == 1024
+
+
+def test_sandbox_artifact_cross_process_resolution_and_tenant_isolation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """验证跨容器（erp-expense-mcp 写入 -> api-gateway 读取）句柄共享且仍严格拦截跨租户越权。"""
+    monkeypatch.setenv("SANDBOX_WORKSPACE_ROOT", str(tmp_path))
+    get_settings.cache_clear()
+    try:
+        runner_mcp = DockerSandboxRunner()
+        art_id = runner_mcp.register_artifact("T001", "conv_cross", "expense_detail.csv", "amount\n100.00\n")
+
+        # 模拟独立容器/进程拥有全新的空内存映射，仅共享 /workspace 磁盘卷
+        runner_gw = DockerSandboxRunner()
+        resolved = runner_gw.resolve_artifact_path("T001", "conv_cross", art_id)
+        assert resolved.name == "expense_detail.csv"
+        assert "100.00" in resolved.read_text(encoding="utf-8")
+
+        # 跨租户或跨会话访问必须继续严格拦截
+        with pytest.raises(SandboxSecurityError):
+            runner_gw.resolve_artifact_path("T002", "conv_cross", art_id)
+        with pytest.raises(SandboxSecurityError):
+            runner_gw.resolve_artifact_path("T001", "conv_other", art_id)
+    finally:
+        get_settings.cache_clear()

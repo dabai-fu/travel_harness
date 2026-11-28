@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import subprocess
 import sys
@@ -68,12 +69,22 @@ class DockerSandboxRunner:
         """
         safe_tid = self._sanitize_segment(tenant_id, "tenant_id")
         safe_cid = self._sanitize_segment(conversation_id, "conversation_id")
-        root = self.settings.sandbox_root_path
+        root = self.settings.sandbox_root_path.resolve()
         ws = (root / safe_tid / safe_cid).resolve()
         if not str(ws).startswith(str(root)):
             raise SandboxSecurityError("沙箱工作区路径越界")
         ws.mkdir(parents=True, exist_ok=True)
+        # 确保预热沙箱容器中的非特权用户（sandbox uid 10001）可进入租户目录并写入精算结果 JSON
+        try:
+            os.chmod(ws.parent, 0o755)
+            os.chmod(ws, 0o777)
+        except OSError:
+            pass
         return ws
+
+    @staticmethod
+    def _manifest_path(ws: Path) -> Path:
+        return ws / ".artifacts.json"
 
     def register_artifact(
         self,
@@ -82,23 +93,72 @@ class DockerSandboxRunner:
         filename: str,
         content: str,
     ) -> str:
-        """向当前会话沙箱写入文件并颁发 `artifact_id` 句柄。"""
+        """
+        向当前会话沙箱写入文件并颁发 `artifact_id` 句柄。
+        同时在共享卷 `{root}/{tenant_id}/{conversation_id}/.artifacts.json` 持久化索引，
+        使独立运行的 MCP 容器（写文件）与 api-gateway 容器（读文件）在严格租户隔离前提下无缝共享句柄。
+        """
         ws = self.get_workspace_dir(tenant_id, conversation_id)
         safe_name = Path(filename).name
         target = (ws / safe_name).resolve()
         if not str(target).startswith(str(ws)):
             raise SandboxSecurityError("检测到文件路径穿越企图")
         target.write_text(content, encoding="utf-8")
+        try:
+            os.chmod(target, 0o644)
+        except OSError:
+            pass
+
         artifact_id = f"art_{uuid.uuid4().hex[:10]}"
         self._artifacts[(tenant_id, conversation_id, artifact_id)] = target
+
+        manifest_path = self._manifest_path(ws)
+        manifest: dict[str, str] = {}
+        if manifest_path.is_file():
+            try:
+                loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    manifest = {str(k): str(v) for k, v in loaded.items()}
+            except Exception:
+                manifest = {}
+        manifest[artifact_id] = safe_name
+        tmp_path = ws / f".artifacts.{uuid.uuid4().hex[:8]}.tmp"
+        tmp_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_path, manifest_path)
+        try:
+            os.chmod(manifest_path, 0o644)
+        except OSError:
+            pass
         return artifact_id
 
     def resolve_artifact_path(self, tenant_id: str, conversation_id: str, artifact_id: str) -> Path:
         """将 artifact_id 解析为当前租户沙箱内的真实 Path，禁止跨租户或跨会话引用。"""
+        safe_tid = self._sanitize_segment(tenant_id, "tenant_id")
+        safe_cid = self._sanitize_segment(conversation_id, "conversation_id")
+        self._sanitize_segment(artifact_id, "artifact_id")
+
+        root = self.settings.sandbox_root_path.resolve()
+        ws = (root / safe_tid / safe_cid).resolve()
+        if not str(ws).startswith(str(root)):
+            raise SandboxSecurityError("沙箱工作区路径越界")
+
         path = self._artifacts.get((tenant_id, conversation_id, artifact_id))
         if path is None:
+            manifest_path = self._manifest_path(ws)
+            if manifest_path.is_file():
+                try:
+                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    rel_name = manifest.get(artifact_id) if isinstance(manifest, dict) else None
+                except Exception:
+                    rel_name = None
+                if isinstance(rel_name, str) and rel_name:
+                    candidate = (ws / Path(rel_name).name).resolve()
+                    if str(candidate).startswith(str(ws)) and candidate.is_file():
+                        path = candidate
+                        self._artifacts[(tenant_id, conversation_id, artifact_id)] = path
+
+        if path is None:
             raise SandboxSecurityError(f"未知或跨租户的 artifact_id: {artifact_id}")
-        ws = self.get_workspace_dir(tenant_id, conversation_id)
         resolved = path.resolve()
         if not str(resolved).startswith(str(ws)):
             raise SandboxSecurityError("artifact 路径越界")

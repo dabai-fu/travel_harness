@@ -22,6 +22,54 @@
 └───────────────────────────┘                                                   └─────────────────────────────────────────┘
 ```
 
+### 1.1 Docker 调试模式到底是怎么工作的？（4 个核心原理）
+
+平时我们运行 `./scripts/deploy_ecs.sh` 启动的是**纯生产模式**：代码已经被“烤”进了镜像里，容器里只跑 `uvicorn`，没有任何调试入口。当你切换成**Docker 调试模式**时，本质上是靠下面 4 件事协同工作：
+
+1. **双文件叠加覆盖（`-f docker-compose.yml -f docker-compose.debug.yml`）**  
+   - 主文件 [docker-compose.yml](./docker-compose.yml) 保持生产配置完全不动，这样随时能一键切回生产模式。  
+   - 覆盖文件 [docker-compose.debug.yml](./docker-compose.debug.yml) 只写“调试期需要临时改变的几项”（目录挂载、调试端口、调试启动命令），Docker Compose 会把两者合并，相同字段以 `.debug.yml` 为准。
+
+2. **源码目录挂载（Bind Mount：`./apps:/app/apps`）——改代码免 `docker build`**  
+   - 生产模式下，容器里的 `/app/apps` 是构建镜像时复制进去的静态副本，你在外面改代码容器里看不见，必须重新 `docker build`。  
+   - 调试模式下，`.debug.yml` 通过 `volumes` 把服务器硬盘上的 `/opt/pytravel-harness/apps` 直接“穿透映射”为容器内的 `/app/apps`。你在 VS Code 里按下 `Ctrl + S` 保存代码的那一瞬间，容器里的源码文件已经同步更新了，**完全不需要重新构建镜像**。
+
+3. **`debugpy` 附加调试（Attach）+ `pathMappings` 路径翻译**  
+   - 正常生产启动命令是 `uvicorn apps.api_gateway.main:app`；调试模式下，`.debug.yml` 把它改写成了：  
+     `python -Xfrozen_modules=off -m debugpy --listen 0.0.0.0:5678 -m uvicorn apps.api_gateway.main:app ...`  
+   - 意思是：**让 `debugpy` 调试器先包裹住 Python 进程并监听 `5678` 端口**，再启动 FastAPI。同时端口映射写成 `"127.0.0.1:5678:5678"`——只绑定在服务器本机回环地址上，**公网黑客根本扫不到 `5678` 端口**，只有你的 SSH 加密隧道能连进来。  
+   - 当你在 VS Code 按下 **F5** 时，[.vscode/launch.json](./.vscode/launch.json) 会通过本地转发过来的 `127.0.0.1:5678` 连上容器里的 `debugpy`，并利用其中的 `pathMappings`：
+     - `localRoot`: `${workspaceFolder}`（即服务器上的 `/opt/pytravel-harness`）  
+     - `remoteRoot`: `/app`（即 Docker 容器内部的程序根目录）  
+     这样你在编辑器的 `/opt/pytravel-harness/apps/api_gateway/routes/chat.py` 第 50 行点的红点，就能精准对应到容器内 `/app/apps/api_gateway/routes/chat.py` 的第 50 行。
+   - **请求进来时发生了什么？**
+     ```text
+     本地浏览器发请求 ─> Nginx (:80) ─> api-gateway (:8000) ─> 代码执行到你下的断点红点
+                                                                      │
+     VS Code 界面高亮停在该行，显示所有局部变量 <── SSH 隧道传回堆栈信息 <── debugpy (:5678) 暂停当前协程
+     你按 F10 单步下一步 / F5 放行继续运行 ──> 通知 debugpy (:5678) 放行 ──> 返回 SSE/JSON 结果给浏览器
+     ```
+
+4. **为什么不开启 `uvicorn --reload`，改完代码怎么生效？**  
+   - `uvicorn --reload` 会启动一个监控父进程并不断 `fork` 新的子进程来重载代码，一旦子进程重建，原本附着在老进程上的 `debugpy` 断点会直接脱落失效。  
+   - 所以 `.debug.yml` 故意不加 `--reload`；你在 VS Code 改完代码保存后，因为源码已经挂载进容器，只需在终端执行一句秒级重启命令即可生效（无需 `build`）：
+     ```bash
+     docker compose -f docker-compose.yml -f docker-compose.debug.yml restart api-gateway
+     ```
+     重启约 2 秒完成后，重新按一次 **F5** 即可继续断点调试。
+
+### 1.2 手动 `ssh -L` 端口转发和 VS Code 自动端口转发是什么关系？
+
+你可能在本地电脑运行过这样的手动隧道命令：
+```powershell
+ssh -L 8080:127.0.0.1:80 root@<你的服务器公网IP>
+```
+这条命令的含义是：**“把本地电脑的 `8080` 端口，通过 SSH 加密通道，一对一转发到服务器的 `127.0.0.1:80`”**。它是否需要关闭，取决于你当前怎么访问系统：
+
+- **什么时候不要关？** 当你正在本地浏览器打开 `http://localhost:8080` 访问系统、且**没有连着 VS Code Remote-SSH** 时，**不要关闭**运行这条命令的黑框终端——它是纯靠那个命令进程维持隧道的，一旦关掉窗口，`localhost:8080` 就会立刻打不开。
+- **什么时候可以关？** 当你按照下面 Step 2 用 **VS Code `Remote - SSH`** 连上服务器后，VS Code 自己会在后台开启一套完全等价的 SSH 端口转发（可以在 VS Code 底部 **`端口 (PORTS)`** 面板里直接看到 `80`、`8000`、`5678`、`3000`），这时你就可以在浏览器直接打开 `http://localhost`（或者 `http://localhost:80`），**不再需要开着那个手动 `ssh -L` 黑框，可以随时关闭它**。
+- **开着会冲突吗？** 你这条命令本地占的是 `8080`，而 VS Code 默认转发的是 `80`/`8000`/`5678`，端口互不冲突，所以即使同时开着也不会报错（但注意：如果在 VS Code 的 `PORTS` 面板里也手动转发 `8080` 或本地有其他程序占用 `8080`，才需要关掉其中一个）。
+
 ---
 
 ## 二、 操作步骤（共 5 步，首次配置约 5 分钟）
@@ -40,15 +88,35 @@
    ```powershell
    type "$env:USERPROFILE\.ssh\id_ed25519.pub" | ssh root@你的服务器公网IP "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
    ```
-3. 在本地写入 SSH 别名配置（编辑 `C:\Users\<你的用户名>\.ssh\config`，不存在就新建）：
-   ```sshconfig
-   Host pytravel-ecs
-       HostName 你的服务器公网IP
-       User root
-       IdentityFile ~/.ssh/id_ed25519
-       ServerAliveInterval 30
-       ServerAliveCountMax 5
-   ```
+3. **在本地写入 SSH 别名配置（重要：`config` 是“无后缀名”的纯文本文件）**  
+   路径为 `C:\Users\<你的用户名>\.ssh\config`——注意文件名就叫 **`config`**，**千万不要保存成 `config.txt`！**（Windows 记事本默认会隐藏 `.txt` 扩展名，极易导致 SSH 读不到配置）。
+
+   **强烈推荐用下面两种“零出错”方法之一来创建：**
+   - **方法 A（最简单，VS Code 自动建好准确文件名）**：  
+     打开本地 VS Code → 按 `Ctrl + Shift + P` → 输入并选择 **`Remote-SSH: Open SSH Configuration File`** → 在下拉列表选 **`C:\Users\<你的用户名>\.ssh\config`** → 把下面这段粘贴进去按 `Ctrl + S` 保存即可。
+   - **方法 B（在本地 PowerShell 一行命令创建）**：  
+     把 `<你的服务器公网IP>` 换掉，直接在本地 PowerShell 运行（写入无后缀 `config` 并列出目录供核对）：
+     ```powershell
+     mkdir -Force "$env:USERPROFILE\.ssh" | Out-Null
+     @'
+     Host pytravel-ecs
+         HostName <你的服务器公网IP>
+         User root
+         IdentityFile ~/.ssh/id_ed25519
+         ServerAliveInterval 30
+         ServerAliveCountMax 5
+     '@ | Set-Content -Encoding UTF8 "$env:USERPROFILE\.ssh\config"
+     dir "$env:USERPROFILE\.ssh"
+     ```
+     确认输出里文件名是 `config`（而不是 `config.txt`）。
+
+   **配置项逐行含义：**
+   - `Host pytravel-ecs`：给这台服务器起的本地简称，以后输入 `ssh pytravel-ecs` 即可代替长长的 `ssh root@IP`。
+   - `HostName`：服务器的公网 IP 地址。
+   - `User`：登录用户名（这里填 `root`）。
+   - `IdentityFile`：第 1 步生成的私钥路径（OpenSSH 和 VS Code 会用它配对服务器上的公钥实现免密）。
+   - `ServerAliveInterval 30` / `ServerAliveCountMax 5`：每 30 秒发一次心跳保活包，最多容忍 5 次无响应，防止笔记本息屏或网络抖动后 SSH 频繁断连。
+
    > 验证一下：在 PowerShell 敲 `ssh pytravel-ecs`，如果**不用输密码直接登录进服务器**，这一步就成功了！
 
 ---
@@ -74,8 +142,10 @@
 ```bash
 cd /opt/pytravel-harness
 
-# 调试模式启动（同时开启 Langfuse 可选 --profile observability）
-docker compose -f docker-compose.yml -f docker-compose.debug.yml --profile observability up -d --build
+# 调试模式启动（直接复用已构建好的本地镜像，不加 --build 避免重复触发镜像拉取）
+docker compose -f docker-compose.yml -f docker-compose.debug.yml up -d
+# 如需同时开启 Langfuse 看板，改为：
+# docker compose -f docker-compose.yml -f docker-compose.debug.yml --profile observability up -d
 ```
 
 查看 `api-gateway` 日志，确认 `debugpy` 已经在 `5678` 端口等待连接：

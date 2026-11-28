@@ -9,7 +9,9 @@
 from __future__ import annotations
 
 import inspect
+import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -110,5 +112,68 @@ def test_sandbox_artifact_cross_process_resolution_and_tenant_isolation(
             runner_gw.resolve_artifact_path("T002", "conv_cross", art_id)
         with pytest.raises(SandboxSecurityError):
             runner_gw.resolve_artifact_path("T001", "conv_other", art_id)
+    finally:
+        get_settings.cache_clear()
+
+
+async def test_docker_sandbox_runs_via_python_docker_sdk(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """验证 SANDBOX_MODE=docker 直接通过 Python docker SDK 调用预热容器池，不依赖容器内 docker CLI。"""
+    import docker
+
+    monkeypatch.setenv("SANDBOX_MODE", "docker")
+    monkeypatch.setenv("SANDBOX_WARM_CONTAINER", "pytravel-sandbox-pool")
+    monkeypatch.setenv("SANDBOX_WORKSPACE_ROOT", str(tmp_path))
+    get_settings.cache_clear()
+
+    recorded: dict[str, object] = {}
+
+    class _FakeContainer:
+        def exec_run(self, cmd: list[str], workdir: str | None = None) -> SimpleNamespace:
+            recorded["cmd"] = cmd
+            recorded["workdir"] = workdir
+            out_arg = cmd[cmd.index("--output") + 1]
+            # 把容器视角路径 /workspace/T001/... 映射回本地 tmp_path 写入精算输出
+            rel = out_arg.removeprefix("/workspace/")
+            out_path = tmp_path / rel
+            out_path.write_text(json.dumps({"ok": True, "total": {"budget": "100.00"}}), encoding="utf-8")
+            return SimpleNamespace(exit_code=0, output=b"")
+
+    class _FakeContainers:
+        @staticmethod
+        def get(name: str) -> _FakeContainer:
+            recorded["container_name"] = name
+            return _FakeContainer()
+
+    class _FakeClient:
+        containers = _FakeContainers()
+
+        @staticmethod
+        def close() -> None:
+            recorded["closed"] = True
+
+    monkeypatch.setattr(docker, "from_env", lambda timeout=None: _FakeClient())
+
+    try:
+        runner = DockerSandboxRunner()
+        exp_id = runner.register_artifact("T001", "conv_sdk", "expense_detail.csv", "amount\n50.00\n")
+        bud_id = runner.register_artifact("T001", "conv_sdk", "dept_budget.csv", "budget\n100.00\n")
+
+        res = await runner.run_budget_script(
+            tenant_id="T001",
+            conversation_id="conv_sdk",
+            mode="volume_price",
+            expense_artifact_id=exp_id,
+            budget_artifact_id=bud_id,
+            fiscal_year=2026,
+            fiscal_quarter=4,
+        )
+        assert res["ok"] is True
+        assert recorded["container_name"] == "pytravel-sandbox-pool"
+        assert recorded["workdir"] == "/workspace/T001/conv_sdk"
+        assert recorded["cmd"][:2] == ["python", "/opt/budget_calc.py"]  # type: ignore[index]
+        assert recorded["closed"] is True
     finally:
         get_settings.cache_clear()

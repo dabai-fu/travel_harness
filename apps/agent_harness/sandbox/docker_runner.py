@@ -8,10 +8,11 @@
 
 生产级三模式执行引擎：
   1. `SANDBOX_MODE=docker` + 配置了 `SANDBOX_WARM_CONTAINER`（如 `pytravel-sandbox-pool`）：
-     使用 `docker exec` 直接在常驻禁网预热容器池内执行内置受信任脚本 `/opt/budget_calc.py`，
+     直接通过官方 Python `docker` SDK 经 `/var/run/docker.sock` 对常驻禁网预热容器池执行 `exec_run`
+     运行内置受信任脚本 `/opt/budget_calc.py`（无需在网关镜像内安装 `docker` CLI 二进制），
      消除 1~3s 冷启动开销，并通过共享命名卷 `/workspace` 实现宿主机与容器零路径错位；
   2. `SANDBOX_MODE=docker`（无预热容器，或一次性隔离任务）：
-     使用 `docker run --rm --network=none --cpus=1 --memory=512m --pids-limit=64 --read-only --tmpfs /tmp:size=64m`
+     通过 Python `docker` SDK 以 `--network=none --cpus=1 --memory=512m --pids-limit=64 --read-only --tmpfs /tmp:size=64m`
      配合命名卷 `SANDBOX_DOCKER_VOLUME:/workspace` 拉起强隔离一次性容器；
   3. `SANDBOX_MODE=local`：
      无 Docker 环境时在隔离工作目录拉起独立 Python 子进程执行同一份脚本，受 60s 超时约束。
@@ -164,10 +165,9 @@ class DockerSandboxRunner:
             raise SandboxSecurityError("artifact 路径越界")
         return resolved
 
-    def build_docker_command(
-        self,
-        tenant_id: str,
-        conversation_id: str,
+    @staticmethod
+    def _build_budget_script_args(
+        container_ws: str,
         mode: str,
         expense_csv_name: str,
         budget_csv_name: str,
@@ -175,9 +175,8 @@ class DockerSandboxRunner:
         fiscal_year: int,
         fiscal_quarter: int,
     ) -> list[str]:
-        """构造 Docker 沙箱执行命令（优先预热容器池 docker exec，其次一次性强隔离容器）。"""
-        container_ws = f"/workspace/{tenant_id}/{conversation_id}"
-        script_args = [
+        """构造沙箱内执行的受信任财务精算脚本参数列表。"""
+        return [
             "python",
             "/opt/budget_calc.py",
             "--mode",
@@ -193,6 +192,29 @@ class DockerSandboxRunner:
             "--output",
             f"{container_ws}/{out_json_name}",
         ]
+
+    def build_docker_command(
+        self,
+        tenant_id: str,
+        conversation_id: str,
+        mode: str,
+        expense_csv_name: str,
+        budget_csv_name: str,
+        out_json_name: str,
+        fiscal_year: int,
+        fiscal_quarter: int,
+    ) -> list[str]:
+        """构造 Docker 沙箱执行命令（优先预热容器池 docker exec，其次一次性强隔离容器）。"""
+        container_ws = f"/workspace/{tenant_id}/{conversation_id}"
+        script_args = self._build_budget_script_args(
+            container_ws=container_ws,
+            mode=mode,
+            expense_csv_name=expense_csv_name,
+            budget_csv_name=budget_csv_name,
+            out_json_name=out_json_name,
+            fiscal_year=fiscal_year,
+            fiscal_quarter=fiscal_quarter,
+        )
 
         if self.settings.sandbox_warm_container:
             # v1.1 P1 #23：受信任脚本走常驻禁网预热容器池，零冷启动延迟
@@ -223,6 +245,77 @@ class DockerSandboxRunner:
             *script_args,
         ]
 
+    def _run_via_docker_sdk(
+        self,
+        tenant_id: str,
+        conversation_id: str,
+        mode: str,
+        expense_csv_name: str,
+        budget_csv_name: str,
+        out_json_name: str,
+        fiscal_year: int,
+        fiscal_quarter: int,
+    ) -> None:
+        """直接通过 Python docker SDK 连接 /var/run/docker.sock 执行沙箱脚本（不依赖容器内 docker CLI）。"""
+        from docker.errors import DockerException
+
+        import docker
+
+        container_ws = f"/workspace/{tenant_id}/{conversation_id}"
+        script_args = self._build_budget_script_args(
+            container_ws=container_ws,
+            mode=mode,
+            expense_csv_name=expense_csv_name,
+            budget_csv_name=budget_csv_name,
+            out_json_name=out_json_name,
+            fiscal_year=fiscal_year,
+            fiscal_quarter=fiscal_quarter,
+        )
+
+        client = docker.from_env(timeout=self.settings.sandbox_timeout_seconds)
+        try:
+            if self.settings.sandbox_warm_container:
+                container = client.containers.get(self.settings.sandbox_warm_container)
+                exec_res = container.exec_run(cmd=script_args, workdir=container_ws)
+                if exec_res.exit_code != 0:
+                    raw_out = exec_res.output
+                    out_text = (
+                        raw_out.decode("utf-8", errors="replace")
+                        if isinstance(raw_out, (bytes, bytearray))
+                        else str(raw_out or "")
+                    )
+                    raise SandboxExecutionError(
+                        f"沙箱脚本执行失败 (exit={exec_res.exit_code}): {out_text}"
+                    )
+                return
+
+            ws = self.get_workspace_dir(tenant_id, conversation_id)
+            volumes: dict[str, dict[str, str]] = (
+                {self.settings.sandbox_docker_volume: {"bind": "/workspace", "mode": "rw"}}
+                if self.settings.sandbox_docker_volume
+                else {str(ws): {"bind": container_ws, "mode": "rw"}}
+            )
+            volumes[str(BUDGET_CALC_SCRIPT)] = {"bind": "/opt/budget_calc.py", "mode": "ro"}
+            client.containers.run(
+                image=self.settings.sandbox_docker_image,
+                command=script_args,
+                working_dir=container_ws,
+                network_mode="none",
+                nano_cpus=1_000_000_000,
+                mem_limit="512m",
+                pids_limit=64,
+                read_only=True,
+                tmpfs={"/tmp": "size=64m"},
+                volumes=volumes,
+                remove=True,
+            )
+        except SandboxExecutionError:
+            raise
+        except DockerException as exc:
+            raise SandboxExecutionError(f"Docker 沙箱调度失败: {exc}") from exc
+        finally:
+            client.close()
+
     async def run_budget_script(
         self,
         tenant_id: str,
@@ -242,33 +335,41 @@ class DockerSandboxRunner:
         out_json = (ws / f"out_{mode}_{uuid.uuid4().hex[:8]}.json").resolve()
 
         if self.settings.sandbox_mode == "docker":
-            cmd = self.build_docker_command(
-                tenant_id=tenant_id,
-                conversation_id=conversation_id,
-                mode=mode,
-                expense_csv_name=expense_csv.name,
-                budget_csv_name=budget_csv.name,
-                out_json_name=out_json.name,
-                fiscal_year=fiscal_year,
-                fiscal_quarter=fiscal_quarter,
-            )
-        else:
-            cmd = [
-                sys.executable,
-                str(BUDGET_CALC_SCRIPT),
-                "--mode",
-                mode,
-                "--expense-csv",
-                str(expense_csv),
-                "--budget-csv",
-                str(budget_csv),
-                "--year",
-                str(fiscal_year),
-                "--quarter",
-                str(fiscal_quarter),
-                "--output",
-                str(out_json),
-            ]
+            try:
+                await asyncio.wait_for(
+                    asyncio.to_thread(
+                        self._run_via_docker_sdk,
+                        tenant_id,
+                        conversation_id,
+                        mode,
+                        expense_csv.name,
+                        budget_csv.name,
+                        out_json.name,
+                        fiscal_year,
+                        fiscal_quarter,
+                    ),
+                    timeout=self.settings.sandbox_timeout_seconds,
+                )
+            except TimeoutError as exc:
+                raise SandboxExecutionError("沙箱脚本执行超时") from exc
+            return json.loads(out_json.read_text(encoding="utf-8"))
+
+        cmd = [
+            sys.executable,
+            str(BUDGET_CALC_SCRIPT),
+            "--mode",
+            mode,
+            "--expense-csv",
+            str(expense_csv),
+            "--budget-csv",
+            str(budget_csv),
+            "--year",
+            str(fiscal_year),
+            "--quarter",
+            str(fiscal_quarter),
+            "--output",
+            str(out_json),
+        ]
 
         def _exec() -> subprocess.CompletedProcess[str]:
             return subprocess.run(

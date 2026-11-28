@@ -15,14 +15,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_TRUSTED_HOST=${PIP_TRUSTED_HOST}
 
 # 国内阿里云 ECS 加速：将 Debian apt 源切换为阿里云镜像（使用 http 避免 slim 镜像缺少 ca-certificates）
-# 安装 docker-cli 以便 api-gateway 通过 docker.sock 调度预热沙箱容器池，以及 curl 用于健康检查
+# api-gateway 直接通过 Python docker SDK（docker>=7.1.0）读写 /var/run/docker.sock，无需安装 docker-cli / docker.io，仅保留 curl 做健康检查
 RUN if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
         sed -i 's|http://deb.debian.org|http://mirrors.aliyun.com|g; s|https://deb.debian.org|http://mirrors.aliyun.com|g; s|http://security.debian.org|http://mirrors.aliyun.com|g; s|https://security.debian.org|http://mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources; \
     elif [ -f /etc/apt/sources.list ]; then \
         sed -i 's|http://deb.debian.org|http://mirrors.aliyun.com|g; s|https://deb.debian.org|http://mirrors.aliyun.com|g; s|http://security.debian.org|http://mirrors.aliyun.com|g; s|https://security.debian.org|http://mirrors.aliyun.com|g' /etc/apt/sources.list; \
     fi \
     && apt-get update && apt-get install -y --no-install-recommends \
-    docker.io \
     curl \
     && rm -rf /var/lib/apt/lists/*
 

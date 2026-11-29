@@ -59,7 +59,7 @@ ssh root@你的服务器公网IP
 为了在生产环境真实体验多轮对话、语义理解与**上传发票图片的多模态视觉识票**，建议准备一个云端 API Key：
 - **推荐：阿里云百炼（DashScope）**
   - 登录阿里云百炼控制台开通「模型服务灵积」并创建 API Key（格式如 `sk-xxxxxxxxxxxxxxxx`）。
-  - 对应模型全部开箱即用：`qwen-max`（主推理）、`qwen-turbo`（L3 路由）、`qwen-vl-max`（发票图片识票）、`text-embedding-v3`（1024 维向量）。
+  - 对应模型全部开箱即用：`qwen4-max`（主推理/多模态识票）、`qwen3.8-flash`（L3 轻量路由与摘要）、`text-embedding-v4`（1024 维向量）。
 - **或者：DeepSeek**
   - 填 DeepSeek API Key，并把 `OPENAI_BASE_URL` 改为 `https://api.deepseek.com/v1`，`LLM_MAIN_MODEL` 和 `LLM_FAST_MODEL` 均改为 `deepseek-chat`。
 
@@ -186,10 +186,10 @@ AES_MASTER_KEY_V1=__AUTO_GENERATE_B64_32__ # AES-256-GCM 主密钥（加密途�
 # ==============================================================================
 OPENAI_API_KEY=sk-请替换为你的真实API_KEY
 OPENAI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
-LLM_MAIN_MODEL=qwen-max                 # 主推理、预算报告撰写
-LLM_FAST_MODEL=qwen-turbo               # L3 意图分类与多轮指代改写
-LLM_VISION_MODEL=qwen-vl-max            # 多模态发票图片识别
-EMBEDDING_MODEL=text-embedding-v3       # 1024 维政策知识库向量
+LLM_MAIN_MODEL=qwen4-max                # 主推理、预算报告撰写
+LLM_FAST_MODEL=qwen3.8-flash            # L3 意图分类与多轮指代改写
+LLM_VISION_MODEL=qwen4-max              # 多模态发票图片识别（原生支持图文）
+EMBEDDING_MODEL=text-embedding-v4       # 1024 维政策知识库向量
 
 # ==============================================================================
 # 5. Langfuse 全链路可观测看板（可选，2核8G 服务器推荐开启）

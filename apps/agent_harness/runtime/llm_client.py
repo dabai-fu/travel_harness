@@ -2,7 +2,7 @@
 统一 LLM / VLM 调用客户端（支持真实 OpenAI 兼容协议与零成本确定性 Mock 模式）。
 
 对应优化方案 A1 / A3 / B1 / C1 / C2 / C3 / C4：
-  - LLM_MODE=openai：默认 `LLM_FAST_MODEL=qwen-flash` + 失败自动回退 `LLM_MAIN_MODEL=qwen-max`；
+  - LLM_MODE=openai：默认 `LLM_FAST_MODEL=qwen3.8-flash` + 失败自动回退 `LLM_MAIN_MODEL=qwen4-max`；
   - 所有真实大模型调用统一经过 `AgentMiddlewarePipeline`（动态上下文、Skill 渐进加载/折叠、Token 预算硬熔断）；
   - 新增 `route_and_extract_via_tools`（大模型 Tool-Calling 路由 + 槽位提取）、
     `summarize_conversation`（滚动摘要）、`extract_preference_diff`（增删改偏好 Diff）；
@@ -486,7 +486,7 @@ class UnifiedLLMClient:
         """生成 1024 维文本向量（openai 模式调 DashScope Embeddings API；离线回退至确定性本地向量）。"""
         from apps.common.db import compute_text_embedding
 
-        if self._is_real_openai():
+        if self._is_real_openai() and self.settings.embedding_model.strip().lower() not in ("", "local", "none"):
             try:
                 from openai import AsyncOpenAI
 
@@ -574,7 +574,22 @@ class UnifiedLLMClient:
                         user_prompt=content_blocks,
                         active_skill="expense-drafting",
                     )
-                    resp = await vlm.ainvoke(msgs)
+                    try:
+                        resp = await vlm.ainvoke(msgs)
+                    except TokenBudgetExceededError:
+                        raise
+                    except Exception as exc:
+                        if self.settings.llm_fallback_to_main and self.settings.llm_vision_model != self.settings.llm_main_model:
+                            logger.warning(
+                                "视觉模型 %s 调用失败 (%s)，自动回退至主模型 %s",
+                                self.settings.llm_vision_model,
+                                exc,
+                                self.settings.llm_main_model,
+                            )
+                            fallback_vlm = self._build_chat_model(self.settings.llm_main_model, temperature=0.0)
+                            resp = await fallback_vlm.ainvoke(msgs)
+                        else:
+                            raise
                     self.pipeline.record_response_usage(resp)
                     m = re.search(r"\[.*\]", str(resp.content), re.S)
                     if m:

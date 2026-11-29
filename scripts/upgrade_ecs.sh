@@ -26,8 +26,14 @@ for line in lines:
         k, v = stripped.split("=", 1)
         k = k.strip()
         keys_seen.add(k)
-        if k == "LLM_FAST_MODEL" and v.strip() == "qwen-turbo":
-            line = "LLM_FAST_MODEL=qwen-flash"
+        if k == "LLM_MAIN_MODEL" and v.strip() in {"qwen-max"}:
+            line = "LLM_MAIN_MODEL=qwen4-max"
+        elif k == "LLM_FAST_MODEL" and v.strip() in {"qwen-turbo", "qwen-flash"}:
+            line = "LLM_FAST_MODEL=qwen3.8-flash"
+        elif k == "LLM_VISION_MODEL" and v.strip() in {"qwen-vl-max"}:
+            line = "LLM_VISION_MODEL=qwen4-max"
+        elif k == "EMBEDDING_MODEL" and v.strip() in {"text-embedding-v3"}:
+            line = "EMBEDDING_MODEL=text-embedding-v4"
     updated_lines.append(line)
 
 additions = []

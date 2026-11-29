@@ -85,11 +85,11 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     openai_api_key: str = ""
     openai_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-    llm_main_model: str = "qwen-max"
-    llm_fast_model: str = "qwen-flash"
+    llm_main_model: str = "qwen4-max"
+    llm_fast_model: str = "qwen3.8-flash"
     llm_fallback_to_main: bool = True
-    llm_vision_model: str = "qwen-vl-max"
-    embedding_model: str = "text-embedding-v3"
+    llm_vision_model: str = "qwen4-max"
+    embedding_model: str = "text-embedding-v4"
     request_token_budget: int = 24000  # 单次请求 Token 硬止损阈值（Middleware 4）
 
     # ------------------------------------------------------------------

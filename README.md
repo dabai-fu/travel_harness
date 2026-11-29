@@ -5,6 +5,7 @@
 - 系统需求与架构蓝图：[PyTravel-Harness_系统需求与架构设计文档.md](./PyTravel-Harness_系统需求与架构设计文档.md)
 - 从零读懂全部代码顺序：[CODE_WALKTHROUGH.md](./CODE_WALKTHROUGH.md)
 - 远程连接与断点调试指南（8GB 本机 + 云服务器推荐）：[REMOTE_DEBUG_GUIDE.md](./REMOTE_DEBUG_GUIDE.md)
+- 服务器日常代码与配置更新手册（含极速局部更新与踩坑速查）：[SERVER_UPDATE_GUIDE.md](./SERVER_UPDATE_GUIDE.md)
 - 生产容器编排文件：[docker-compose.yml](./docker-compose.yml)
 - 调试覆盖编排文件：[docker-compose.debug.yml](./docker-compose.debug.yml)
 - 生产环境变量模板：[.env.production.example](./.env.production.example)

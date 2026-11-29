@@ -9,14 +9,19 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import logging
+import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
+
+import httpx
 
 from apps.api_gateway.security.masker import SensitiveDataMasker
 from apps.common.config import get_settings
 from apps.common.db import get_repository
 from apps.common.redis_client import get_redis
 
+logger = logging.getLogger(__name__)
 QUOTA_TTL_SECONDS = 40 * 24 * 3600  # 40 天自然过期
 
 
@@ -27,28 +32,14 @@ class TenantQuotaExceededError(PermissionError):
 class LangfuseObservabilityMiddleware:
     """
     负责全链路 Trace 采集（上报前强制 PII 脱敏）与租户月度 Token 配额硬拦截。
-    支持 `LANGFUSE_ENABLED=true` 时通过官方 Langfuse SDK 实时上报到自部署或云端 Langfuse。
+    支持 `LANGFUSE_ENABLED=true` 时通过 Langfuse 标准 `/api/public/ingestion` REST 接口
+    异步实时上报（同时完美兼容自部署 Langfuse Server v2.x 与 v3.x / Cloud）。
     """
 
     def __init__(self) -> None:
         self._redis = get_redis()
         self._settings = get_settings()
         self.local_traces: list[dict[str, Any]] = []
-        self._lf_client: Any = None
-
-    def _get_langfuse_client(self) -> Any:
-        if not self._settings.langfuse_enabled:
-            return None
-        if self._lf_client is None:
-            from langfuse import Langfuse
-
-            self._lf_client = Langfuse(
-                public_key=self._settings.langfuse_public_key,
-                secret_key=self._settings.langfuse_secret_key,
-                host=self._settings.langfuse_host,
-                mask=SensitiveDataMasker.langfuse_mask_callback,
-            )
-        return self._lf_client
 
     @staticmethod
     def _quota_key(tenant_id: str) -> str:
@@ -68,6 +59,97 @@ class LangfuseObservabilityMiddleware:
             )
         return used, limit
 
+    async def _post_langfuse_ingestion(
+        self,
+        *,
+        trace_id: str,
+        tenant_id: str,
+        user_id: str,
+        session_id: str | None,
+        span_name: str,
+        tokens_used: int,
+        latency_ms: float,
+        masked_payload: dict[str, Any],
+    ) -> None:
+        """
+        使用 Langfuse 官方 /api/public/ingestion 批量写入接口上报 Trace + Generation。
+        原因：langfuse Python SDK v3+/v5+ 默认走 OTel 端点，不兼容自部署 langfuse/langfuse:2 (v2.95.x)；
+        直调 /api/public/ingestion 同时兼容 v2 与 v3 服务端，且全程原生异步不阻塞事件循环。
+        """
+        settings = get_settings()
+        if not settings.langfuse_enabled:
+            return
+        if not settings.langfuse_public_key or not settings.langfuse_secret_key:
+            logger.warning("Langfuse 已开启但未配置 PUBLIC/SECRET KEY，跳过上报")
+            return
+
+        now = datetime.now(UTC)
+        start_time = now - timedelta(milliseconds=max(1.0, float(latency_ms)))
+        now_iso = now.isoformat().replace("+00:00", "Z")
+        start_iso = start_time.isoformat().replace("+00:00", "Z")
+
+        lf_trace_id = trace_id or uuid.uuid4().hex
+        gen_id = uuid.uuid4().hex
+        metadata = {
+            "tenant_id": tenant_id,
+            "user_id": user_id,
+            "tokens_used": tokens_used,
+            "latency_ms": round(latency_ms, 2),
+        }
+        trace_input = {"query": masked_payload.get("query")}
+        trace_output = {"answer": masked_payload.get("answer")}
+
+        batch_body = {
+            "batch": [
+                {
+                    "id": str(uuid.uuid4()),
+                    "type": "trace-create",
+                    "timestamp": now_iso,
+                    "body": {
+                        "id": lf_trace_id,
+                        "timestamp": start_iso,
+                        "name": span_name,
+                        "userId": f"{tenant_id}:{user_id}",
+                        "sessionId": session_id,
+                        "input": trace_input,
+                        "output": trace_output,
+                        "metadata": metadata,
+                        "tags": [tenant_id, span_name],
+                    },
+                },
+                {
+                    "id": str(uuid.uuid4()),
+                    "type": "generation-create",
+                    "timestamp": now_iso,
+                    "body": {
+                        "id": gen_id,
+                        "traceId": lf_trace_id,
+                        "name": f"{span_name}.run",
+                        "startTime": start_iso,
+                        "endTime": now_iso,
+                        "model": settings.llm_main_model,
+                        "input": trace_input,
+                        "output": trace_output,
+                        "usage": {"total": int(tokens_used)},
+                        "metadata": metadata,
+                    },
+                },
+            ]
+        }
+
+        url = f"{settings.langfuse_host.rstrip('/')}/api/public/ingestion"
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.post(
+                    url,
+                    auth=(settings.langfuse_public_key, settings.langfuse_secret_key),
+                    json=batch_body,
+                )
+            if resp.status_code >= 300:
+                logger.warning("Langfuse 上报失败 HTTP %s: %s", resp.status_code, resp.text[:300])
+        except Exception as exc:
+            logger.warning("Langfuse 上报异常 (%s): %s", url, exc)
+
     async def record_usage_and_trace(
         self,
         tenant_id: str,
@@ -77,6 +159,7 @@ class LangfuseObservabilityMiddleware:
         tokens_used: int,
         latency_ms: float,
         payload: dict[str, Any],
+        session_id: str | None = None,
     ) -> dict[str, Any]:
         """
         1. 将本次消耗原子累加到 Redis 月度配额计数器；
@@ -100,25 +183,14 @@ class LangfuseObservabilityMiddleware:
         if len(self.local_traces) > 500:
             self.local_traces = self.local_traces[-500:]
 
-        # 真实 Langfuse SDK 上报（非阻塞，异常不干扰主流程）
-        lf = self._get_langfuse_client()
-        if lf is not None:
-            try:
-                obs = lf.start_observation(
-                    name=span_name,
-                    as_type="span",
-                    input={"query": masked_payload.get("query")},
-                    output={"answer": masked_payload.get("answer")},
-                    metadata={
-                        "tenant_id": tenant_id,
-                        "user_id": user_id,
-                        "trace_id": trace_id,
-                        "tokens_used": tokens_used,
-                        "latency_ms": round(latency_ms, 2),
-                    },
-                )
-                obs.end()
-                lf.flush()
-            except Exception:
-                pass
+        await self._post_langfuse_ingestion(
+            trace_id=trace_id,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            session_id=session_id,
+            span_name=span_name,
+            tokens_used=tokens_used,
+            latency_ms=latency_ms,
+            masked_payload=masked_payload,
+        )
         return trace_record

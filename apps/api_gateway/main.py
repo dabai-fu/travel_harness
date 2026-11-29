@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
+from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -30,6 +31,10 @@ from apps.api_gateway.routes.webhook import router as webhook_router
 from apps.api_gateway.routes.workspace import router as workspace_router
 from apps.common.config import get_settings
 from apps.common.db import dispose_pg_engine, ensure_postgres_schema_upgrades, get_repository
+
+# 将 .env 中的标准环境变量（如 LANGSMITH_TRACING / LANGSMITH_API_KEY）注入 os.environ，
+# 且不覆盖容器/系统已传入的同名变量，确保本地与 Docker 模式均可无缝接入 LangSmith。
+load_dotenv(override=False)
 
 
 async def _reconcile_query_status(tenant_id: str, idempotent_key: str) -> dict:

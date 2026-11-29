@@ -193,13 +193,25 @@ class AgentRunManager:
                     await stream.emit("message", {"delta": answer})
                     await stream.emit("suggestions", {"questions": QuestionRecommendationService.recommend(None, ctx.role)})
                     saved_msg = await repo.append_message(ctx.tenant_id, conversation_id, "assistant", answer)
+                    cost_ms = int((time.perf_counter() - t0) * 1000)
+                    used_tok = max(60, ctx_eng.consumed_tokens)
                     await stream.emit(
                         "done",
                         {
                             "thread_id": thread_id,
                             "message_id": saved_msg["id"],
-                            "usage": {"tokens": max(60, ctx_eng.consumed_tokens), "cost_ms": int((time.perf_counter() - t0) * 1000)},
+                            "usage": {"tokens": used_tok, "cost_ms": cost_ms},
                         },
+                    )
+                    await self.obs_mw.record_usage_and_trace(
+                        ctx.tenant_id,
+                        ctx.user_id,
+                        ctx.trace_id,
+                        "GENERAL_CHAT",
+                        used_tok,
+                        cost_ms,
+                        {"query": user_query, "answer": answer},
+                        session_id=conversation_id,
                     )
                     return
 
@@ -285,6 +297,16 @@ class AgentRunManager:
                             await stream.emit("hitl_form", pending_hitl)
                         await stream.emit("progress", {"step": f"{sub_name} 等待人工确认", "status": "done"})
                         await stream.emit("interrupted", {"thread_id": thread_id, "interrupt_id": pending_hitl.get("interrupt_id", "")})
+                        await self.obs_mw.record_usage_and_trace(
+                            ctx.tenant_id,
+                            ctx.user_id,
+                            ctx.trace_id,
+                            f"{sub_name}.hitl_pause",
+                            max(total_tokens, ctx_eng.consumed_tokens),
+                            int((time.perf_counter() - t0) * 1000),
+                            {"query": user_query, "answer": f"[HITL 挂起] {pending_hitl.get('title', '')}"},
+                            session_id=conversation_id,
+                        )
                         return
 
                     plan_steps[idx]["status"] = "done"
@@ -338,7 +360,14 @@ class AgentRunManager:
                 get_preference_queue().enqueue(ctx, conversation_id, user_query, final_md)
 
                 await self.obs_mw.record_usage_and_trace(
-                    ctx.tenant_id, ctx.user_id, ctx.trace_id, targets[-1], total_tokens, cost_ms, {"query": user_query, "answer": final_md}
+                    ctx.tenant_id,
+                    ctx.user_id,
+                    ctx.trace_id,
+                    targets[-1],
+                    total_tokens,
+                    cost_ms,
+                    {"query": user_query, "answer": final_md},
+                    session_id=conversation_id,
                 )
             except TokenBudgetExceededError as exc:
                 await stream.emit("error", {"code": "TOKEN_BUDGET_EXCEEDED", "message": str(exc), "retryable": False})

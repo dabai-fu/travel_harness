@@ -26,12 +26,15 @@ from langgraph.types import interrupt
 
 from apps.agent_harness.graphs.roundtrip_planner import RoundtripPlanner
 from apps.agent_harness.middlewares.circuit_breaker import CircuitBreakerMiddleware, CircuitBreakerOpenError
-from apps.agent_harness.middlewares.context_engineering import ContextEngineeringMiddleware, estimate_tokens
+from apps.agent_harness.middlewares.context_engineering import estimate_tokens
 from apps.agent_harness.middlewares.credential_persist import CredentialAndPersistenceMiddleware
+from apps.agent_harness.middlewares.dynamic_context import get_shanghai_today, parse_relative_trip_dates
+from apps.agent_harness.middlewares.pipeline import get_current_context_engineering
 from apps.agent_harness.middlewares.tenant_context import (
     TenantAuthContextMiddleware,
     require_tenant_context,
 )
+from apps.agent_harness.router.l1_regex import contains_coreference
 from apps.agent_harness.runtime.guardrails import ToolGuardrails
 from apps.agent_harness.runtime.mcp_client import MCPClientHub
 from apps.agent_harness.runtime.services import UserPreferenceService
@@ -43,8 +46,8 @@ _CITIES = ["北京", "上海", "深圳", "杭州", "成都", "南京", "广州"]
 _CITY_TIER_MAP = {"北京": "TIER_1", "上海": "TIER_1", "深圳": "TIER_1", "广州": "TIER_1", "杭州": "TIER_2", "成都": "TIER_2", "南京": "TIER_2"}
 
 
-def _extract_trip_slots(query: str, default_origin: str) -> dict[str, Any]:
-    """从自然语言中提取出发地、目的地、日期、天数与商圈。"""
+def _extract_trip_slots(query: str, default_origin: str, today: date | None = None) -> dict[str, Any]:
+    """从自然语言中提取出发地、目的地、动态相对日期、天数与商圈。"""
     origin = default_origin
     dest = ""
     # 识别 "从A去B" / "A飞B" / "去B出差"
@@ -58,18 +61,7 @@ def _extract_trip_slots(query: str, default_origin: str) -> dict[str, Any]:
         elif len(found_cities) == 1:
             dest = found_cities[0]
 
-    days = 3
-    dm = re.search(r"(\d+)\s*[天晚]", query)
-    if dm:
-        days = max(1, min(14, int(dm.group(1))))
-
-    # 支持显式日期（如 "12月10日"）与相对表达（如 "下周"）
-    date_m = re.search(r"(\d{1,2})月(\d{1,2})[日号]", query)
-    if date_m:
-        base_start = date(2026, int(date_m.group(1)), int(date_m.group(2)))
-    else:
-        base_start = date(2026, 12, 15) if "下周" in query else date(2026, 12, 5)
-    end_d = base_start + timedelta(days=days)
+    base_start, end_d, days = parse_relative_trip_dates(query, today=today, default_days=3)
     district = "国贸" if "国贸" in query else ("陆家嘴" if "陆家嘴" in query else "核心商圈")
     return {
         "origin_city": origin,
@@ -101,7 +93,7 @@ def _detect_conflicts(existing_trips: list[dict[str, Any]], new_start: date, new
 
 
 async def extract_slots_node(state: BaseAgentState) -> dict[str, Any]:
-    """节点 1：提取行程槽位，若缺少目的地城市则主动友好追问。"""
+    """节点 1：提取行程槽位（融合动态日期、路由 Tool-Calling 槽位与持久工作记忆），缺少目的地时主动追问。"""
     ctx = require_tenant_context()
     SkillLoader().load_skill_body("trip-planning")
     repo = get_repository()
@@ -110,9 +102,36 @@ async def extract_slots_node(state: BaseAgentState) -> dict[str, Any]:
 
     query = state.get("effective_query") or state.get("user_query", "")
     prev_slots = dict(state.get("trip_slots") or {})
-    parsed = _extract_trip_slots(query, default_origin=default_origin)
+    llm_slots = dict((state.get("intent_result") or {}).get("extracted_slots") or {})
+    durable = dict(state.get("durable_facts") or {})
+
+    parsed = _extract_trip_slots(query, default_origin=default_origin, today=get_shanghai_today())
+    # 若存在指代延续且未解析出新目的地，从持久工作记忆中回填上次城市与日期
+    if not parsed.get("dest_city") and contains_coreference(state.get("user_query", "")) and durable.get("last_dest_city"):
+        parsed["dest_city"] = durable["last_dest_city"]
+        parsed["dest_city_tier"] = _CITY_TIER_MAP.get(parsed["dest_city"], "TIER_1")
+        if durable.get("last_start_date"):
+            parsed["start_date"] = durable["last_start_date"]
+        if durable.get("last_end_date"):
+            parsed["end_date"] = durable["last_end_date"]
+
     # 注意保留布尔值 False（例如 auto_approve_oa=False），仅跳过 None 或空字符串
-    merged_slots = {**parsed, **{k: v for k, v in prev_slots.items() if v is not None and v != ""}}
+    merged_slots = {
+        **parsed,
+        **{k: v for k, v in llm_slots.items() if v is not None and v != ""},
+        **{k: v for k, v in prev_slots.items() if v is not None and v != ""},
+    }
+    if merged_slots.get("dest_city"):
+        merged_slots["dest_city_tier"] = _CITY_TIER_MAP.get(str(merged_slots["dest_city"]), "TIER_1")
+    if merged_slots.get("days") and merged_slots.get("start_date"):
+        try:
+            d_cnt = max(1, min(14, int(merged_slots["days"])))
+            sd = date.fromisoformat(str(merged_slots["start_date"]))
+            merged_slots["end_date"] = (sd + timedelta(days=d_cnt)).isoformat()
+            merged_slots["nights"] = max(1, d_cnt - 1)
+        except Exception:
+            pass
+
     if not merged_slots.get("dest_city"):
         return {
             "trip_slots": merged_slots,
@@ -143,7 +162,7 @@ async def conflict_and_search_node(state: BaseAgentState) -> dict[str, Any]:
     slots = state["trip_slots"]
     token = TenantAuthContextMiddleware.issue_internal_token(ctx)
     cb = CircuitBreakerMiddleware()
-    ctx_eng = ContextEngineeringMiddleware()
+    ctx_eng = get_current_context_engineering()
     cred_mw = CredentialAndPersistenceMiddleware()
     tuniu_cred = await cred_mw.resolve_provider_credential(ctx, "TUNIU")
 
@@ -175,9 +194,11 @@ async def conflict_and_search_node(state: BaseAgentState) -> dict[str, Any]:
             "step_count": 1,
         }
 
-    # 统计 ContextEngineeringMiddleware 压缩后的 Token 节省
+    # 统计并应用 ContextEngineeringMiddleware 压缩与预算记账
     compressed_out = ctx_eng.compress_tuniu_payload(out_f_res)
     saved_tokens = max(0, estimate_tokens(out_f_res) - estimate_tokens(compressed_out))
+    used_step_tokens = max(150, 600 - saved_tokens)
+    ctx_eng.add_and_check_budget(used_step_tokens)
 
     outbound_legs = [TravelLeg(**x) for x in out_f_res["normalized"]] + [TravelLeg(**x) for x in out_t_res["normalized"]]
     inbound_legs = [TravelLeg(**x) for x in in_f_res["normalized"]] + [TravelLeg(**x) for x in in_t_res["normalized"]]
@@ -219,7 +240,7 @@ async def conflict_and_search_node(state: BaseAgentState) -> dict[str, Any]:
         "travel_options": opt_dicts,
         "pending_hitl": hitl.model_dump(),
         "step_count": 1,
-        "total_tokens": max(150, 600 - saved_tokens),
+        "total_tokens": used_step_tokens,
     }
 
 

@@ -183,6 +183,27 @@ async def login(req: LoginRequest) -> LoginResponse:
     )
 
 
+@router.post("/logout")
+async def logout(authorization: str | None = Header(default=None)) -> dict[str, str]:
+    """主动注销当前会话，删除 Redis jti Session Key。"""
+    if authorization and authorization.lower().startswith("bearer "):
+        raw_token = authorization.split(" ", maxsplit=1)[1].strip()
+        settings = get_settings()
+        try:
+            claims = jwt.decode(
+                raw_token,
+                settings.jwt_secret,
+                algorithms=[settings.jwt_algorithm],
+                options={"verify_exp": False},
+            )
+            jti = claims.get("jti")
+            if jti:
+                await get_redis().delete(f"pytravel:auth:session:{jti}")
+        except jwt.PyJWTError:
+            pass
+    return {"status": "logged_out"}
+
+
 @router.get("/me")
 async def get_me(ctx: TenantContext = Depends(get_current_tenant_context)) -> dict[str, Any]:
     prof = await get_repository().get_user_profile(ctx.tenant_id, ctx.user_id)

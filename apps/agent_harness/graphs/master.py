@@ -85,12 +85,20 @@ class MasterSupervisorCoordinator:
         active_subgraph: str | None = None,
         has_pending_hitl: bool = False,
         history_summaries: list[str] | None = None,
+        rolling_summary: str = "",
+        durable_facts: dict[str, Any] | None = None,
+        dynamic_context: str = "",
+        memory_context: str = "",
     ) -> IntentResult:
         return await self.router.route(
             query=query,
             active_subgraph=active_subgraph,
             has_pending_hitl=has_pending_hitl,
             history_summaries=history_summaries,
+            rolling_summary=rolling_summary,
+            durable_facts=durable_facts,
+            dynamic_context=dynamic_context,
+            memory_context=memory_context,
         )
 
     def resolve_target_subgraphs(self, intent_res: IntentResult) -> list[str]:

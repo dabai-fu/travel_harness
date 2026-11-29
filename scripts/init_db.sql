@@ -227,6 +227,7 @@ CREATE TABLE IF NOT EXISTS chat_conversation (
     tenant_id VARCHAR(64) NOT NULL,
     user_id VARCHAR(64) NOT NULL,
     title VARCHAR(255) NOT NULL DEFAULT '新对话',
+    summary_json JSONB NOT NULL DEFAULT '{}', -- 滚动摘要与持久工作记忆
     is_deleted SMALLINT NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -294,6 +295,22 @@ CREATE TABLE IF NOT EXISTS agent_action_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_audit_tenant_time ON agent_action_audit (tenant_id, created_at DESC);
 
+-- 17. 企业附件元数据表（与沙箱物理分离，配合对象存储 OSS/MinIO/本地持久化目录）
+CREATE TABLE IF NOT EXISTS uploaded_file (
+    id VARCHAR(64) PRIMARY KEY,
+    tenant_id VARCHAR(64) NOT NULL,
+    user_id VARCHAR(64) NOT NULL,
+    conversation_id VARCHAR(64),
+    filename VARCHAR(255) NOT NULL,
+    mime_type VARCHAR(128) NOT NULL,
+    size_bytes BIGINT NOT NULL,
+    sha256 CHAR(64) NOT NULL,
+    storage_provider VARCHAR(32) NOT NULL DEFAULT 'local',
+    storage_key VARCHAR(512) NOT NULL,
+    created_at TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_uploaded_file_tenant_user ON uploaded_file (tenant_id, user_id, created_at DESC);
+
 -- ==============================================================================
 -- 为含 updated_at 的表绑定自动更新触发器
 -- ==============================================================================
@@ -329,7 +346,7 @@ BEGIN
         'sys_dept', 'user_account', 'user_profile', 'tenant_credential',
         'travel_policy_rule', 'travel_order', 'approval_record', 'booking_record',
         'dept_budget', 'expense_draft', 'chat_conversation', 'chat_message',
-        'user_preference', 'agent_action_audit'
+        'user_preference', 'agent_action_audit', 'uploaded_file'
     ]
     LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY;', rls_tbl);

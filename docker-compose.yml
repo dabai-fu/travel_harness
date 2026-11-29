@@ -34,9 +34,15 @@ x-backend-env: &backend-env
   OPENAI_API_KEY: ${OPENAI_API_KEY:-}
   OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
   LLM_MAIN_MODEL: ${LLM_MAIN_MODEL:-qwen-max}
-  LLM_FAST_MODEL: ${LLM_FAST_MODEL:-qwen-turbo}
+  LLM_FAST_MODEL: ${LLM_FAST_MODEL:-qwen-flash}
   LLM_VISION_MODEL: ${LLM_VISION_MODEL:-qwen-vl-max}
   EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-v3}
+  STORAGE_PROVIDER: ${STORAGE_PROVIDER:-minio}
+  OSS_ENDPOINT: ${OSS_ENDPOINT:-http://minio:9000}
+  OSS_BUCKET: ${OSS_BUCKET:-pytravel-attachments}
+  OSS_PUBLIC_BASE_URL: ${OSS_PUBLIC_BASE_URL:-}
+  OSS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-pytravel_minio}
+  OSS_ACCESS_KEY_SECRET: ${MINIO_ROOT_PASSWORD:-pytravel_minio_pass_2026}
   SANDBOX_WORKSPACE_ROOT: /workspace
   SANDBOX_DOCKER_IMAGE: pytravel-sandbox:py312
   SANDBOX_WARM_CONTAINER: pytravel-sandbox-pool
@@ -82,6 +88,27 @@ services:
       - redisdata:/data
     healthcheck:
       test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD:-pytravel_redis_pass} ping | grep PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  minio:
+    image: minio/minio:latest
+    container_name: pytravel-minio
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-pytravel_minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-pytravel_minio_pass_2026}
+    command: ["server", "/data", "--console-address", ":9001"]
+    # S3 API 9000 仅在 Docker 内网对 api-gateway 开放；9001 控制台仅绑定本机回环（可通过 SSH 隧道访问）
+    expose:
+      - "9000"
+    ports:
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/minio/health/live || exit 1"]
       interval: 5s
       timeout: 3s
       retries: 15
@@ -186,6 +213,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      minio:
+        condition: service_healthy
       sandbox-pool:
         condition: service_started
       tuniu-mcp:
@@ -242,3 +271,4 @@ volumes:
   pgdata:
   redisdata:
   sandbox_data:
+  minio_data:

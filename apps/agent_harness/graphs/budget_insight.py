@@ -16,8 +16,14 @@ from typing import Any
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send, interrupt
 
+from apps.agent_harness.middlewares.dynamic_context import (
+    current_fiscal_quarter,
+    get_shanghai_today,
+    parse_fiscal_period,
+)
 from apps.agent_harness.middlewares.tenant_context import (
     TenantAuthContextMiddleware,
+    get_current_tenant_context,
     require_tenant_context,
 )
 from apps.agent_harness.runtime.guardrails import ToolGuardrails
@@ -26,26 +32,43 @@ from apps.agent_harness.runtime.mcp_client import MCPClientHub
 from apps.agent_harness.sandbox.docker_runner import get_sandbox_runner
 from apps.agent_harness.skills.loader import SkillLoader
 from apps.agent_harness.state import BaseAgentState
+from apps.common.db import get_repository
 
 _PLACEHOLDER_RE = re.compile(r"\{\{([a-zA-Z0-9_.-]+)\}\}")
 # 检查大模型写的草稿模板中是否违禁偷写裸数字金额/百分比（如 123.45元、85.2%）
 _BARE_METRIC_RE = re.compile(r"(?<!\d)(?:\d+(?:,\d{3})*(?:\.\d+)?\s*(?:元|万元|%))")
 
 
-def _extract_requested_depts(query: str, tenant_id: str) -> list[str] | None:
-    """从自然语言中识别用户是否指定了特定部门（用于测试跨平行部门越权拦截）。"""
-    mapping = {
-        "研发与交付中心": "D001",
-        "华东业务交付部": "D002",
-        "基础架构部": "D003",
-        "财务与行政部": "D004",
-        "智能装备事业部": "D201",
-        "华南供应链部": "D202",
-    }
+async def _extract_requested_depts_dynamic(
+    query: str,
+    tenant_id: str,
+    hinted_depts: list[str] | None = None,
+) -> list[str] | None:
+    """从数据库动态部门目录与自然语言中识别用户请求的部门ID（无硬编码部门字典）。"""
+    repo = get_repository()
+    depts = await repo.list_tenant_depts(tenant_id)
     found: list[str] = []
-    for name, did in mapping.items():
-        if name in query or did in query:
-            found.append(did)
+
+    for d in depts:
+        did = str(d["id"])
+        dname = str(d["dept_name"])
+        if dname in query or did in query:
+            if did not in found:
+                found.append(did)
+
+    if hinted_depts:
+        name_to_id = {str(d["dept_name"]): str(d["id"]) for d in depts}
+        valid_ids = {str(d["id"]) for d in depts}
+        for item in hinted_depts:
+            mapped = name_to_id.get(item) or (item if item in valid_ids else None)
+            if mapped and mapped not in found:
+                found.append(mapped)
+
+    # 额外匹配显式部门编码 Dxxx，确保越权试探仍可被 RBAC 拦截
+    for code in re.findall(r"\bD\d{3}\b", query):
+        if code not in found:
+            found.append(code)
+
     return found or None
 
 
@@ -57,9 +80,18 @@ async def fetch_and_offload_node(state: BaseAgentState) -> dict[str, Any]:
     ctx = require_tenant_context()
     SkillLoader().load_skill_body("budget-fpa-attribution")
     query = state.get("effective_query") or state.get("user_query", "")
-    req_depts = _extract_requested_depts(query, ctx.tenant_id)
-    fy = int(state.get("budget_fiscal_year") or 2026)
-    fq = int(state.get("budget_fiscal_quarter") or 4)
+    extracted = (state.get("intent_result") or {}).get("extracted_slots") or {}
+    req_depts = await _extract_requested_depts_dynamic(
+        query,
+        ctx.tenant_id,
+        hinted_depts=extracted.get("requested_depts"),
+    )
+
+    today = get_shanghai_today()
+    cur_fy, cur_fq = current_fiscal_quarter(today)
+    parsed_fy, parsed_fq = parse_fiscal_period(query, today=today)
+    fy = int(state.get("budget_fiscal_year") or extracted.get("budget_fiscal_year") or parsed_fy or cur_fy)
+    fq = int(state.get("budget_fiscal_quarter") or extracted.get("budget_fiscal_quarter") or parsed_fq or cur_fq)
 
     token = TenantAuthContextMiddleware.issue_internal_token(ctx)
     try:
@@ -200,6 +232,8 @@ async def aggregate_and_write_node(state: BaseAgentState) -> dict[str, Any]:
             "top_city": metrics.get("cost_saving", {}).get("saving", {}).get("top_city"),
             "alert_depts": [d["dept_name"] for d in metrics.get("volume_price", {}).get("alert_depts", [])],
         },
+        dynamic_context=state.get("dynamic_context") or "",
+        memory_context=state.get("memory_context") or "",
     )
 
     lookup = _build_placeholder_lookup(metrics)
@@ -242,8 +276,12 @@ async def verification_node(state: BaseAgentState) -> dict[str, Any]:
     if bare_nums:
         errors.append(f"模型违禁直接书写了裸数字指标: {bare_nums}")
 
-    # 3. 部门权限范围不越界检查（禁止报告中出现未授权部门名）
-    known_depts = {"D001": "研发与交付中心", "D002": "华东业务交付部", "D003": "基础架构部", "D004": "财务与行政部", "D201": "智能装备事业部", "D202": "华南供应链部"}
+    # 3. 部门权限范围不越界检查（动态读取租户部门目录，禁止报告出现未授权部门名）
+    ctx = get_current_tenant_context()
+    known_depts: dict[str, str] = {}
+    if ctx is not None:
+        tenant_depts = await get_repository().list_tenant_depts(ctx.tenant_id)
+        known_depts = {str(d["id"]): str(d["dept_name"]) for d in tenant_depts}
     allowed_set = set(state.get("budget_allowed_depts") or [])
     for did, dname in known_depts.items():
         if did not in allowed_set and dname in rendered:

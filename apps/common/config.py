@@ -86,10 +86,29 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     llm_main_model: str = "qwen-max"
-    llm_fast_model: str = "qwen-turbo"
+    llm_fast_model: str = "qwen-flash"
+    llm_fallback_to_main: bool = True
     llm_vision_model: str = "qwen-vl-max"
     embedding_model: str = "text-embedding-v3"
     request_token_budget: int = 24000  # 单次请求 Token 硬止损阈值（Middleware 4）
+
+    # ------------------------------------------------------------------
+    # 4.5 企业对象存储与记忆上下文配置
+    # ------------------------------------------------------------------
+    storage_provider: Literal["local", "oss", "minio"] = Field(
+        default="local",
+        description="附件对象存储后端：local（本地独立持久化目录）| oss（阿里云 OSS）| minio（自建 MinIO/S3）",
+    )
+    upload_storage_root: str = "./.uploads"
+    oss_endpoint: str = ""
+    oss_bucket: str = ""
+    oss_region: str = "us-east-1"
+    oss_public_base_url: str = ""
+    oss_access_key_id: str = ""
+    oss_access_key_secret: str = ""
+    file_presign_ttl_seconds: int = 300
+    preference_debounce_seconds: float = 15.0
+    summary_trigger_messages: int = 6
 
     # ------------------------------------------------------------------
     # 5. 途牛、独立 MCP 服务地址与模拟企业服务地址
@@ -122,6 +141,13 @@ class Settings(BaseSettings):
     def sandbox_root_path(self) -> Path:
         """返回规范化后的沙箱根目录绝对路径，并确保目录存在。"""
         root = Path(self.sandbox_workspace_root).resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+
+    @property
+    def upload_root_path(self) -> Path:
+        """返回规范化后的持久化附件存储根目录绝对路径（与沙箱物理隔离）。"""
+        root = Path(self.upload_storage_root).resolve()
         root.mkdir(parents=True, exist_ok=True)
         return root
 

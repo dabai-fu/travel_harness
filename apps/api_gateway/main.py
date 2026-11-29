@@ -21,12 +21,15 @@ from apps.agent_harness.middlewares.cluster_cancel import ClusterCancelMiddlewar
 from apps.agent_harness.middlewares.tenant_context import TenantAuthContextMiddleware
 from apps.agent_harness.runtime.mcp_client import MCPClientHub
 from apps.agent_harness.runtime.scheduled_jobs import BackgroundJobScheduler
+from apps.agent_harness.runtime.services import get_preference_queue
 from apps.agent_harness.state import TenantContext
 from apps.api_gateway.auth import router as auth_router
 from apps.api_gateway.routes.chat import router as chat_router
+from apps.api_gateway.routes.files import router as files_router
 from apps.api_gateway.routes.webhook import router as webhook_router
+from apps.api_gateway.routes.workspace import router as workspace_router
 from apps.common.config import get_settings
-from apps.common.db import dispose_pg_engine, get_repository
+from apps.common.db import dispose_pg_engine, ensure_postgres_schema_upgrades, get_repository
 
 
 async def _reconcile_query_status(tenant_id: str, idempotent_key: str) -> dict:
@@ -48,7 +51,9 @@ async def _reconcile_query_status(tenant_id: str, idempotent_key: str) -> dict:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    # 1. 初始化仓储（Memory 模式自动灌数；Postgres 模式初始化连接池）
+    # 1. 若为 Postgres 生产模式，自动执行幂等增量表结构升级；再初始化仓储
+    if settings.app_storage_mode == "postgres":
+        await ensure_postgres_schema_upgrades()
     get_repository(auto_seed=(settings.app_storage_mode == "memory"))
     # 2. 初始化 LangGraph Checkpointer（Postgres 模式连接 AsyncPostgresSaver 建表）
     coordinator = get_master_coordinator()
@@ -63,6 +68,7 @@ async def lifespan(app: FastAPI):
     finally:
         await scheduler.stop()
         await cancel_mw.stop_listener()
+        await get_preference_queue().flush_all()
         await coordinator.shutdown()
         await dispose_pg_engine()
 
@@ -84,6 +90,8 @@ app.add_middleware(
 
 app.include_router(auth_router)
 app.include_router(chat_router)
+app.include_router(files_router)
+app.include_router(workspace_router)
 app.include_router(webhook_router)
 
 
@@ -93,8 +101,9 @@ def health() -> dict[str, str]:
     return {
         "status": "ok",
         "service": "pytravel-api-gateway",
-        "version": "1.1.0",
+        "version": "1.2.0",
         "storage_mode": settings.app_storage_mode,
+        "file_storage": settings.storage_provider,
         "redis_mode": settings.redis_mode,
         "sandbox_mode": settings.sandbox_mode,
         "mcp_mode": settings.mcp_mode,

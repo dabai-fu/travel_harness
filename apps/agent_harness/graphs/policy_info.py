@@ -17,7 +17,8 @@ from apps.agent_harness.middlewares.tenant_context import (
 from apps.agent_harness.runtime.llm_client import UnifiedLLMClient
 from apps.agent_harness.runtime.mcp_client import MCPClientHub
 from apps.agent_harness.state import BaseAgentState
-from apps.common.db import get_repository
+from apps.common.config import get_settings
+from apps.common.db import InMemoryRepository, get_repository
 
 _CITY_TO_TIER = {
     "北京": "TIER_1",
@@ -45,11 +46,14 @@ async def channel_a_structured_policy(state: BaseAgentState) -> dict[str, Any]:
     """通道 A：自动绑定 TenantContext.rank_no 精确查 travel_policy_rule，绝不依赖 RAG 猜数字。"""
     ctx = require_tenant_context()
     query = state.get("effective_query") or state.get("user_query", "")
-    city, tier = _detect_city_and_tier(query)
+    extracted = (state.get("intent_result") or {}).get("extracted_slots") or {}
+    slots = state.get("trip_slots") or {}
+    hint_city = str(extracted.get("policy_city") or slots.get("policy_city") or "")
+    city, tier = _detect_city_and_tier(hint_city or query)
     repo = get_repository()
     rule = await repo.get_policy_rule(ctx.tenant_id, ctx.rank_no, tier)
     return {
-        "trip_slots": {**(state.get("trip_slots") or {}), "policy_city": city, "policy_tier": tier, "policy_rule": rule},
+        "trip_slots": {**slots, "policy_city": city, "policy_tier": tier, "policy_rule": rule},
         "step_count": 1,
     }
 
@@ -62,7 +66,19 @@ async def channel_b_rag_and_weather(state: BaseAgentState) -> dict[str, Any]:
     city = str(slots.get("policy_city") or "北京")
 
     repo = get_repository()
-    q_emb = await UnifiedLLMClient().compute_embedding(query)
+    llm_client = UnifiedLLMClient()
+    settings = get_settings()
+    if (
+        isinstance(repo, InMemoryRepository)
+        and settings.llm_mode == "openai"
+        and settings.openai_api_key
+        and getattr(repo, "_embedded_model", None) != settings.embedding_model
+    ):
+        for chunk in repo.kb_policy_chunk:
+            chunk["embedding"] = await llm_client.compute_embedding(f"{chunk['title_path']} {chunk['content']}")
+        repo._embedded_model = settings.embedding_model  # type: ignore[attr-defined]
+
+    q_emb = await llm_client.compute_embedding(query)
     chunks = await repo.search_policy_chunks(ctx.tenant_id, query, top_k=2, query_embedding=q_emb)
 
     token = TenantAuthContextMiddleware.issue_internal_token(ctx)

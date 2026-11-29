@@ -26,14 +26,22 @@ from apps.common.db import get_repository
 
 
 async def parse_and_match_invoices_node(state: BaseAgentState) -> dict[str, Any]:
-    """节点 1：多模态识票 + 自动关联差旅单与途牛预订 + 生成柔性异常提示（绝不越权扣款）。"""
+    """节点 1：从持久对象存储按 file_id 读取票据 -> 多模态识票 -> 自动关联差旅单与途牛预订。"""
     ctx = require_tenant_context()
     SkillLoader().load_skill_body("expense-drafting")
     llm = UnifiedLLMClient()
-    raw_attachments = (state.get("trip_slots") or {}).get("attachments", [])
-    invoices = await llm.extract_invoices_multimodal(raw_attachments)
-
     repo = get_repository()
+
+    attachment_ids = list(state.get("attachment_ids") or [])
+    uploaded_records: list[dict[str, Any]] = []
+    for fid in attachment_ids:
+        rec = await repo.get_uploaded_file(ctx.tenant_id, str(fid))
+        if rec:
+            uploaded_records.append(rec)
+
+    raw_attachments = (state.get("trip_slots") or {}).get("attachments", [])
+    invoices = await llm.extract_invoices_multimodal(raw_attachments, attachment_files=uploaded_records)
+
     trips = await repo.list_user_trips(ctx.tenant_id, ctx.user_id)
     matched_order = trips[0] if trips else None
     matched_order_id = matched_order["id"] if matched_order else None

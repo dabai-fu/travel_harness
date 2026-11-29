@@ -30,7 +30,12 @@ router = APIRouter(prefix="/api/chat", tags=["Chat"])
 class ChatStreamRequest(BaseModel):
     conversation_id: str | None = None
     query: str = Field(min_length=1, max_length=4000)
+    attachment_ids: list[str] = Field(default_factory=list)
     extra_slots: dict[str, Any] = Field(default_factory=dict)
+
+
+class RenameConversationRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
 
 
 class ChatResumeRequest(BaseModel):
@@ -67,6 +72,7 @@ async def chat_stream(
             conversation_id=conv_id,
             user_query=req.query,
             extra_slots=req.extra_slots,
+            attachment_ids=req.attachment_ids,
         )
     except CrossTenantAccessError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
@@ -152,6 +158,50 @@ async def list_messages(
     repo = get_repository()
     await repo.get_or_create_conversation(ctx.tenant_id, ctx.user_id, conversation_id)
     return await repo.list_messages(ctx.tenant_id, conversation_id)
+
+
+@router.get("/conversations/{conversation_id}/state")
+async def get_conversation_state(
+    conversation_id: str,
+    ctx: TenantContext = Depends(get_current_tenant_context),
+) -> dict[str, Any]:
+    """获取会话完整历史消息、待处理 HITL 断点及滚动摘要状态。"""
+    repo = get_repository()
+    conv = await repo.get_or_create_conversation(ctx.tenant_id, ctx.user_id, conversation_id)
+    messages = await repo.list_messages(ctx.tenant_id, conversation_id)
+    thread_id = AgentRunManager.make_thread_id(ctx.tenant_id, ctx.user_id, conversation_id)
+    meta = await get_run_manager().get_thread_meta(ctx.tenant_id, thread_id)
+    return {
+        "conversation": conv,
+        "messages": messages,
+        "active_subgraph": meta.get("active_subgraph"),
+        "pending_hitl": meta.get("pending_hitl"),
+    }
+
+
+@router.patch("/conversations/{conversation_id}")
+async def rename_conversation(
+    conversation_id: str,
+    req: RenameConversationRequest,
+    ctx: TenantContext = Depends(get_current_tenant_context),
+) -> dict[str, str]:
+    repo = get_repository()
+    conv = await repo.get_conversation_by_tenant(ctx.tenant_id, conversation_id)
+    if not conv or conv["user_id"] != ctx.user_id:
+        raise HTTPException(status_code=404, detail="会话不存在或无权限")
+    await repo.update_conversation_title(ctx.tenant_id, conversation_id, req.title.strip())
+    return {"status": "updated", "title": req.title.strip()}
+
+
+@router.delete("/conversations/{conversation_id}")
+async def delete_conversation(
+    conversation_id: str,
+    ctx: TenantContext = Depends(get_current_tenant_context),
+) -> dict[str, str]:
+    ok = await get_repository().delete_conversation(ctx.tenant_id, ctx.user_id, conversation_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="会话不存在或无权限")
+    return {"status": "deleted", "conversation_id": conversation_id}
 
 
 @router.post("/messages/{msg_id}/feedback")

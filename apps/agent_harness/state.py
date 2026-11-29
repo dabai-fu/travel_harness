@@ -50,13 +50,14 @@ class TenantContext:
 
 
 class IntentResult(BaseModel):
-    """三层意图路由统一输出模型，使下游图编排与路由算法零耦合。"""
+    """意图路由与结构化槽位统一输出模型，使下游图编排与路由算法解耦。"""
 
     intents: list[IntentType]
     confidence: float = Field(ge=0.0, le=1.0)
-    source: Literal["STICKY", "RULE", "VECTOR", "LLM"]
+    source: Literal["STICKY", "RULE", "VECTOR", "LLM", "LLM_TOOL"]
     direct_route_target: str | None = None
     rewritten_query: str | None = None
+    extracted_slots: dict[str, Any] = Field(default_factory=dict)
     needs_rewrite: bool = False
     llm_called: bool = False
     latency_ms: float = 0.0
@@ -178,6 +179,10 @@ class BaseAgentState(TypedDict, total=False):
     user_query: str
     effective_query: str
     messages: Annotated[list[BaseMessage], add_messages]
+    rolling_summary: str
+    durable_facts: Annotated[dict[str, Any], merge_dicts]
+    dynamic_context: str
+    memory_context: str
 
     # 路由与任务规划状态
     intent_result: dict[str, Any] | None
@@ -185,7 +190,8 @@ class BaseAgentState(TypedDict, total=False):
     active_subgraph: str | None
     loaded_skills: list[str]
 
-    # 沙箱与上下文卸载产物（Context Offloading：只存 artifact_id 与摘要，不存大文本）
+    # 持久化附件与沙箱卸载产物（仅存 file_id / artifact_id，绝不存大体积 Base64）
+    attachment_ids: list[str]
     workspace_dir: str
     artifact_files: Annotated[list[dict[str, Any]], operator.add]
 

@@ -1,5 +1,4 @@
 import React from "react";
-import { Card, Col, Row } from "antd";
 import {
   Bar,
   BarChart,
@@ -17,65 +16,121 @@ import {
 } from "recharts";
 import type { ChartPayload } from "../types/sse";
 
-const PIE_COLORS = ["#1677ff", "#ff4d4f", "#faad14", "#52c41a"];
+const INSTITUTIONAL_PALETTE = ["#0F4C5C", "#B85D3B", "#C8963E", "#3F6E58"];
 
-/**
- * Recharts 3 预算执行与超支归因看板组件。
- * 对应文档《三、模块 4》与《九、9.2 chart_data》。
- */
 export const BudgetChartsPanel: React.FC<{ charts: ChartPayload[] }> = ({ charts }) => {
   return (
-    <Row gutter={[12, 12]} style={{ marginTop: 12, marginBottom: 12 }}>
-      {charts.map((chart) => (
-        <Col xs={24} lg={chart.type === "bar" ? 24 : 12} key={chart.chart_id}>
-          <Card size="small" title={chart.title} style={{ borderRadius: 10 }}>
-            <div style={{ width: "100%", height: 260 }}>
-              <ResponsiveContainer>
-                {chart.type === "bar" ? (
-                  <BarChart data={chart.data}>
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey={chart.x_key} />
-                    <YAxis />
-                    <Tooltip />
-                    <Legend />
-                    {chart.series.map((s) => (
-                      <Bar key={s.dataKey} dataKey={s.dataKey} name={s.name} fill={s.fill || "#1677ff"} />
+    <div
+      style={{
+        display: "grid",
+        gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
+        gap: 12,
+        marginTop: 14,
+        marginBottom: 14,
+      }}
+    >
+      {charts.map((chart, cIdx) => (
+        <div
+          key={chart.chart_id}
+          className="surface-card"
+          style={{
+            padding: "14px 16px",
+            gridColumn: chart.type === "bar" ? "1 / -1" : undefined,
+          }}
+        >
+          <div
+            style={{
+              fontSize: 13,
+              fontWeight: 600,
+              color: "var(--ink-primary)",
+              marginBottom: 12,
+              paddingBottom: 8,
+              borderBottom: "1px solid var(--border-hairline)",
+            }}
+          >
+            {chart.title}
+          </div>
+          <div style={{ width: "100%", height: 250 }}>
+            <ResponsiveContainer>
+              {chart.type === "bar" ? (
+                <BarChart data={chart.data}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#ECEAE4" />
+                  <XAxis dataKey={chart.x_key} tick={{ fontSize: 12, fill: "#5E5D58" }} />
+                  <YAxis tick={{ fontSize: 12, fill: "#5E5D58" }} />
+                  <Tooltip
+                    contentStyle={{
+                      borderRadius: 8,
+                      border: "1px solid #E6E4DD",
+                      fontSize: 12,
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: 12 }} />
+                  {chart.series.map((s, sIdx) => (
+                    <Bar
+                      key={s.dataKey}
+                      dataKey={s.dataKey}
+                      name={s.name}
+                      fill={INSTITUTIONAL_PALETTE[(cIdx + sIdx) % INSTITUTIONAL_PALETTE.length]}
+                      radius={[4, 4, 0, 0]}
+                    />
+                  ))}
+                </BarChart>
+              ) : chart.type === "line" ? (
+                <LineChart data={chart.data}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#ECEAE4" />
+                  <XAxis dataKey={chart.x_key} tick={{ fontSize: 12, fill: "#5E5D58" }} />
+                  <YAxis tick={{ fontSize: 12, fill: "#5E5D58" }} />
+                  <Tooltip
+                    contentStyle={{
+                      borderRadius: 8,
+                      border: "1px solid #E6E4DD",
+                      fontSize: 12,
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: 12 }} />
+                  {chart.series.map((s, sIdx) => (
+                    <Line
+                      key={s.dataKey}
+                      type="monotone"
+                      dataKey={s.dataKey}
+                      name={s.name}
+                      stroke={INSTITUTIONAL_PALETTE[(cIdx + sIdx) % INSTITUTIONAL_PALETTE.length]}
+                      strokeWidth={2}
+                      dot={{ r: 3 }}
+                    />
+                  ))}
+                </LineChart>
+              ) : (
+                <PieChart>
+                  <Pie
+                    data={chart.data}
+                    dataKey="value"
+                    nameKey="name"
+                    cx="50%"
+                    cy="50%"
+                    outerRadius={82}
+                    innerRadius={42}
+                    paddingAngle={2}
+                    label
+                  >
+                    {chart.data.map((_, idx) => (
+                      <Cell key={idx} fill={INSTITUTIONAL_PALETTE[idx % INSTITUTIONAL_PALETTE.length]} />
                     ))}
-                  </BarChart>
-                ) : chart.type === "line" ? (
-                  <LineChart data={chart.data}>
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey={chart.x_key} />
-                    <YAxis />
-                    <Tooltip />
-                    <Legend />
-                    {chart.series.map((s) => (
-                      <Line
-                        key={s.dataKey}
-                        type="monotone"
-                        dataKey={s.dataKey}
-                        name={s.name}
-                        stroke={s.stroke || "#13c2c2"}
-                        strokeWidth={2}
-                      />
-                    ))}
-                  </LineChart>
-                ) : (
-                  <PieChart>
-                    <Pie data={chart.data} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={85} label>
-                      {chart.data.map((_, idx) => (
-                        <Cell key={idx} fill={PIE_COLORS[idx % PIE_COLORS.length]} />
-                      ))}
-                    </Pie>
-                    <Tooltip />
-                    <Legend />
-                  </PieChart>
-                )}
-              </ResponsiveContainer>
-            </div>
-          </Card>
-        </Col>
+                  </Pie>
+                  <Tooltip
+                    contentStyle={{
+                      borderRadius: 8,
+                      border: "1px solid #E6E4DD",
+                      fontSize: 12,
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: 12 }} />
+                </PieChart>
+              )}
+            </ResponsiveContainer>
+          </div>
+        </div>
       ))}
-    </Row>
+    </div>
   );
 };

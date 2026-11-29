@@ -84,6 +84,52 @@ async def dispose_pg_engine() -> None:
         _pg_session_factory = None
 
 
+async def ensure_postgres_schema_upgrades() -> None:
+    """
+    生产启动幂等增量建表守卫：
+    当服务器已有旧版 pgdata 卷时，确保 `chat_conversation.summary_json` 与 `uploaded_file`（含 RLS）自动就绪。
+    """
+    settings = get_settings()
+    if settings.app_storage_mode != "postgres":
+        return
+
+    admin_url = settings.database_admin_url or settings.database_url
+    engine = create_async_engine(admin_url, pool_pre_ping=True, echo=False)
+    statements = [
+        "ALTER TABLE chat_conversation ADD COLUMN IF NOT EXISTS summary_json JSONB NOT NULL DEFAULT '{}';",
+        (
+            "CREATE TABLE IF NOT EXISTS uploaded_file ("
+            "id VARCHAR(64) PRIMARY KEY, "
+            "tenant_id VARCHAR(64) NOT NULL, "
+            "user_id VARCHAR(64) NOT NULL, "
+            "conversation_id VARCHAR(64), "
+            "filename VARCHAR(255) NOT NULL, "
+            "mime_type VARCHAR(128) NOT NULL, "
+            "size_bytes BIGINT NOT NULL, "
+            "sha256 CHAR(64) NOT NULL, "
+            "storage_provider VARCHAR(32) NOT NULL DEFAULT 'local', "
+            "storage_key VARCHAR(512) NOT NULL, "
+            "created_at TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);"
+        ),
+        "CREATE INDEX IF NOT EXISTS idx_uploaded_file_tenant_user ON uploaded_file (tenant_id, user_id, created_at DESC);",
+        "ALTER TABLE uploaded_file ENABLE ROW LEVEL SECURITY;",
+        "ALTER TABLE uploaded_file FORCE ROW LEVEL SECURITY;",
+        "DROP POLICY IF EXISTS tenant_isolation ON uploaded_file;",
+        "CREATE POLICY tenant_isolation ON uploaded_file USING (tenant_id = current_setting('app.tenant_id', true));",
+        "GRANT ALL PRIVILEGES ON TABLE uploaded_file TO pytravel_app;",
+    ]
+    try:
+        async with engine.begin() as conn:
+            for stmt in statements:
+                await conn.execute(text(stmt))
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).warning("启动期增量迁移跳过或部分失败: %s", exc)
+    finally:
+        await engine.dispose()
+
+
 @asynccontextmanager
 async def pg_session() -> AsyncIterator[AsyncSession]:
     """普通数据库事务上下文（仅用于访问无 RLS 的全局系统表 sys_tenant）。"""
@@ -203,6 +249,16 @@ class PostgresRepository:
             ).mappings().first()
             return dict(row) if row else None
 
+    async def list_tenant_depts(self, tenant_id: str) -> list[dict[str, Any]]:
+        async with tenant_db_session(tenant_id) as s:
+            rows = (
+                await s.execute(
+                    text("SELECT * FROM sys_dept WHERE tenant_id = :tid ORDER BY id"),
+                    {"tid": tenant_id},
+                )
+            ).mappings().all()
+            return [dict(r) for r in rows]
+
     async def compute_managed_dept_ids(
         self,
         tenant_id: str,
@@ -298,9 +354,24 @@ class PostgresRepository:
                 await s.execute(
                     text(
                         "SELECT * FROM travel_order WHERE tenant_id = :tid AND user_id = :uid "
-                        "ORDER BY start_date DESC"
+                        "ORDER BY start_date DESC, id DESC"
                     ),
                     {"tid": tenant_id, "uid": user_id},
+                )
+            ).mappings().all()
+            return [dict(r) for r in rows]
+
+    async def list_dept_travel_orders(self, tenant_id: str, dept_ids: tuple[str, ...]) -> list[dict[str, Any]]:
+        if not dept_ids:
+            return []
+        async with tenant_db_session(tenant_id) as s:
+            rows = (
+                await s.execute(
+                    text(
+                        "SELECT * FROM travel_order WHERE tenant_id = :tid AND dept_id = ANY(:dids) "
+                        "ORDER BY created_at DESC, id DESC"
+                    ),
+                    {"tid": tenant_id, "dids": list(dept_ids)},
                 )
             ).mappings().all()
             return [dict(r) for r in rows]
@@ -574,6 +645,19 @@ class PostgresRepository:
             ).mappings().one()
             return dict(row)
 
+    async def list_expense_drafts(self, tenant_id: str, user_id: str) -> list[dict[str, Any]]:
+        async with tenant_db_session(tenant_id) as s:
+            rows = (
+                await s.execute(
+                    text(
+                        "SELECT * FROM expense_draft WHERE tenant_id = :tid AND user_id = :uid "
+                        "ORDER BY created_at DESC, id DESC"
+                    ),
+                    {"tid": tenant_id, "uid": user_id},
+                )
+            ).mappings().all()
+            return [dict(r) for r in rows]
+
     async def get_or_create_conversation(
         self,
         tenant_id: str,
@@ -619,6 +703,38 @@ class PostgresRepository:
                 text("UPDATE chat_conversation SET title = :title WHERE tenant_id = :tid AND id = :cid"),
                 {"tid": tenant_id, "cid": conversation_id, "title": title[:255]},
             )
+
+    async def update_conversation_summary(
+        self,
+        tenant_id: str,
+        conversation_id: str,
+        summary_json: dict[str, Any],
+    ) -> None:
+        async with tenant_db_session(tenant_id) as s:
+            await s.execute(
+                text(
+                    "UPDATE chat_conversation SET summary_json = CAST(:sj AS jsonb) "
+                    "WHERE tenant_id = :tid AND id = :cid"
+                ),
+                {
+                    "tid": tenant_id,
+                    "cid": conversation_id,
+                    "sj": json.dumps(summary_json, ensure_ascii=False, default=str),
+                },
+            )
+
+    async def delete_conversation(self, tenant_id: str, user_id: str, conversation_id: str) -> bool:
+        async with tenant_db_session(tenant_id) as s:
+            row = (
+                await s.execute(
+                    text(
+                        "UPDATE chat_conversation SET is_deleted = 1 "
+                        "WHERE tenant_id = :tid AND user_id = :uid AND id = :cid AND is_deleted = 0 RETURNING id"
+                    ),
+                    {"tid": tenant_id, "uid": user_id, "cid": conversation_id},
+                )
+            ).first()
+            return row is not None
 
     async def list_conversations(self, tenant_id: str, user_id: str) -> list[dict[str, Any]]:
         async with tenant_db_session(tenant_id) as s:
@@ -776,6 +892,77 @@ class PostgresRepository:
             ).mappings().one()
             return dict(row)
 
+    async def delete_user_preference(
+        self,
+        tenant_id: str,
+        user_id: str,
+        pref_key: str,
+        allow_explicit: bool = False,
+    ) -> bool:
+        async with tenant_db_session(tenant_id) as s:
+            clause = "" if allow_explicit else " AND source != 'EXPLICIT'"
+            row = (
+                await s.execute(
+                    text(
+                        f"DELETE FROM user_preference WHERE tenant_id = :tid AND user_id = :uid AND pref_key = :pk{clause} RETURNING id"
+                    ),
+                    {"tid": tenant_id, "uid": user_id, "pk": pref_key},
+                )
+            ).first()
+            return row is not None
+
+    async def create_uploaded_file(self, data: dict[str, Any]) -> dict[str, Any]:
+        tid = data["tenant_id"]
+        async with tenant_db_session(tid) as s:
+            row = (
+                await s.execute(
+                    text(
+                        "INSERT INTO uploaded_file "
+                        "(id, tenant_id, user_id, conversation_id, filename, mime_type, size_bytes, sha256, storage_provider, storage_key) "
+                        "VALUES (:id, :tid, :uid, :cid, :fname, :mime, :sz, :sha, :prov, :skey) RETURNING *"
+                    ),
+                    {
+                        "id": data["id"],
+                        "tid": tid,
+                        "uid": data["user_id"],
+                        "cid": data.get("conversation_id"),
+                        "fname": data["filename"],
+                        "mime": data["mime_type"],
+                        "sz": int(data["size_bytes"]),
+                        "sha": data["sha256"],
+                        "prov": data.get("storage_provider", "local"),
+                        "skey": data["storage_key"],
+                    },
+                )
+            ).mappings().one()
+            return dict(row)
+
+    async def get_uploaded_file(self, tenant_id: str, file_id: str) -> dict[str, Any] | None:
+        async with tenant_db_session(tenant_id) as s:
+            row = (
+                await s.execute(
+                    text("SELECT * FROM uploaded_file WHERE tenant_id = :tid AND id = :fid"),
+                    {"tid": tenant_id, "fid": file_id},
+                )
+            ).mappings().first()
+            return dict(row) if row else None
+
+    async def list_uploaded_files(
+        self,
+        tenant_id: str,
+        user_id: str,
+        conversation_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses = ["tenant_id = :tid", "user_id = :uid"]
+        params: dict[str, Any] = {"tid": tenant_id, "uid": user_id}
+        if conversation_id is not None:
+            clauses.append("conversation_id = :cid")
+            params["cid"] = conversation_id
+        sql = f"SELECT * FROM uploaded_file WHERE {' AND '.join(clauses)} ORDER BY created_at DESC"
+        async with tenant_db_session(tenant_id) as s:
+            rows = (await s.execute(text(sql), params)).mappings().all()
+            return [dict(r) for r in rows]
+
     async def add_action_audit(self, entry: dict[str, Any]) -> dict[str, Any]:
         tid = entry["tenant_id"]
         async with tenant_db_session(tid) as s:
@@ -848,6 +1035,7 @@ class InMemoryRepository:
             self.kb_policy_chunk: list[dict[str, Any]] = []
             self.user_preference: list[dict[str, Any]] = []
             self.agent_action_audit: list[dict[str, Any]] = []
+            self.uploaded_file: dict[str, dict[str, Any]] = {}
 
     def _next_id(self, table: str) -> int:
         with self._lock:
@@ -875,6 +1063,11 @@ class InMemoryRepository:
         if not prof or prof["tenant_id"] != tenant_id:
             return None
         return deepcopy(prof)
+
+    async def list_tenant_depts(self, tenant_id: str) -> list[dict[str, Any]]:
+        rows = [deepcopy(d) for d in self.sys_dept.values() if d["tenant_id"] == tenant_id]
+        rows.sort(key=lambda x: x["id"])
+        return rows
 
     async def compute_managed_dept_ids(
         self,
@@ -941,7 +1134,19 @@ class InMemoryRepository:
             for o in self.travel_order.values()
             if o["tenant_id"] == tenant_id and o["user_id"] == user_id
         ]
-        rows.sort(key=lambda x: x["start_date"], reverse=True)
+        rows.sort(key=lambda x: (x["start_date"], x["id"]), reverse=True)
+        return rows
+
+    async def list_dept_travel_orders(self, tenant_id: str, dept_ids: tuple[str, ...]) -> list[dict[str, Any]]:
+        if not dept_ids:
+            return []
+        dept_set = set(dept_ids)
+        rows = [
+            deepcopy(o)
+            for o in self.travel_order.values()
+            if o["tenant_id"] == tenant_id and o["dept_id"] in dept_set
+        ]
+        rows.sort(key=lambda x: (x["created_at"], x["id"]), reverse=True)
         return rows
 
     async def get_travel_order(self, tenant_id: str, order_id: int) -> dict[str, Any] | None:
@@ -1197,6 +1402,15 @@ class InMemoryRepository:
             self.expense_draft[did] = row
             return deepcopy(row)
 
+    async def list_expense_drafts(self, tenant_id: str, user_id: str) -> list[dict[str, Any]]:
+        rows = [
+            deepcopy(d)
+            for d in self.expense_draft.values()
+            if d["tenant_id"] == tenant_id and d["user_id"] == user_id
+        ]
+        rows.sort(key=lambda x: (x["created_at"], x["id"]), reverse=True)
+        return rows
+
     async def get_or_create_conversation(
         self,
         tenant_id: str,
@@ -1216,6 +1430,7 @@ class InMemoryRepository:
                 "tenant_id": tenant_id,
                 "user_id": user_id,
                 "title": title,
+                "summary_json": {},
                 "is_deleted": 0,
                 "created_at": now,
                 "updated_at": now,
@@ -1235,6 +1450,27 @@ class InMemoryRepository:
             if conv and conv["tenant_id"] == tenant_id:
                 conv["title"] = title[:255]
                 conv["updated_at"] = datetime.now(UTC)
+
+    async def update_conversation_summary(
+        self,
+        tenant_id: str,
+        conversation_id: str,
+        summary_json: dict[str, Any],
+    ) -> None:
+        with self._lock:
+            conv = self.chat_conversation.get(conversation_id)
+            if conv and conv["tenant_id"] == tenant_id:
+                conv["summary_json"] = deepcopy(summary_json)
+                conv["updated_at"] = datetime.now(UTC)
+
+    async def delete_conversation(self, tenant_id: str, user_id: str, conversation_id: str) -> bool:
+        with self._lock:
+            conv = self.chat_conversation.get(conversation_id)
+            if conv and conv["tenant_id"] == tenant_id and conv["user_id"] == user_id and conv["is_deleted"] == 0:
+                conv["is_deleted"] = 1
+                conv["updated_at"] = datetime.now(UTC)
+                return True
+            return False
 
     async def list_conversations(self, tenant_id: str, user_id: str) -> list[dict[str, Any]]:
         rows = [
@@ -1358,6 +1594,62 @@ class InMemoryRepository:
             }
             self.user_preference.append(row)
             return deepcopy(row)
+
+    async def delete_user_preference(
+        self,
+        tenant_id: str,
+        user_id: str,
+        pref_key: str,
+        allow_explicit: bool = False,
+    ) -> bool:
+        with self._lock:
+            for idx, p in enumerate(self.user_preference):
+                if p["tenant_id"] == tenant_id and p["user_id"] == user_id and p["pref_key"] == pref_key:
+                    if not allow_explicit and p["source"] == "EXPLICIT":
+                        return False
+                    self.user_preference.pop(idx)
+                    return True
+            return False
+
+    async def create_uploaded_file(self, data: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            row = {
+                "id": data["id"],
+                "tenant_id": data["tenant_id"],
+                "user_id": data["user_id"],
+                "conversation_id": data.get("conversation_id"),
+                "filename": data["filename"],
+                "mime_type": data["mime_type"],
+                "size_bytes": int(data["size_bytes"]),
+                "sha256": data["sha256"],
+                "storage_provider": data.get("storage_provider", "local"),
+                "storage_key": data["storage_key"],
+                "created_at": datetime.now(UTC),
+            }
+            self.uploaded_file[row["id"]] = row
+            return deepcopy(row)
+
+    async def get_uploaded_file(self, tenant_id: str, file_id: str) -> dict[str, Any] | None:
+        row = self.uploaded_file.get(file_id)
+        if not row or row["tenant_id"] != tenant_id:
+            return None
+        return deepcopy(row)
+
+    async def list_uploaded_files(
+        self,
+        tenant_id: str,
+        user_id: str,
+        conversation_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        rows = [
+            deepcopy(f)
+            for f in self.uploaded_file.values()
+            if f["tenant_id"] == tenant_id
+            and f["user_id"] == user_id
+            and (conversation_id is None or f["conversation_id"] == conversation_id)
+        ]
+        rows.sort(key=lambda x: x["created_at"], reverse=True)
+        return rows
 
     async def add_action_audit(self, entry: dict[str, Any]) -> dict[str, Any]:
         with self._lock:

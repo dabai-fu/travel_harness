@@ -126,11 +126,10 @@ systemctl enable --now docker
 3. 将 `<你的专属前缀>` 替换为刚复制的地址，在服务器执行：
 
 ```bash
-sudo mkdir -p /etc/docker
 sudo tee /etc/docker/daemon.json <<'EOF'
 {
   "registry-mirrors": [
-    "https://<你的专属前缀>.mirror.aliyuncs.com",
+    "https://88pd4364.mirror.aliyuncs.com",
     "https://docker.1ms.run",
     "https://docker.xuanyuan.me"
   ]

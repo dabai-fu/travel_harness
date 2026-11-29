@@ -24,8 +24,9 @@ frontend/dist/
 .env.local
 .env.*.local
 
-# 运行时临时沙箱、评测产物与压缩包
+# 运行时临时沙箱、持久化上传目录、评测产物与压缩包
 .sandbox_workspaces/
+.uploads/
 *.tar.gz
 *.zip
 eval/last_eval_report.json

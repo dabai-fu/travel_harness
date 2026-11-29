@@ -494,7 +494,15 @@ async def seed_postgres_from_memory(repo: InMemoryRepository) -> dict[str, Any]:
                         },
                     )
 
+                from apps.agent_harness.runtime.llm_client import UnifiedLLMClient
+
+                llm_for_emb = UnifiedLLMClient() if (settings.llm_mode == "openai" and settings.openai_api_key) else None
                 for k in repo.kb_policy_chunk:
+                    emb_vec = (
+                        await llm_for_emb.compute_embedding(f"{k['title_path']} {k['content']}")
+                        if llm_for_emb is not None
+                        else k["embedding"]
+                    )
                     await s.execute(text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": k["tenant_id"]})
                     await s.execute(
                         text(
@@ -504,7 +512,7 @@ async def seed_postgres_from_memory(repo: InMemoryRepository) -> dict[str, Any]:
                         {
                             "tid": k["tenant_id"], "dt": k["doc_type"], "ds": k["doc_scope"], "did": k["doc_id"],
                             "dv": k["doc_version"], "tp": k["title_path"], "ct": k["content"],
-                            "emb": _vector_literal(k["embedding"]),
+                            "emb": _vector_literal(emb_vec),
                         },
                     )
 

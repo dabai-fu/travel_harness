@@ -1,6 +1,7 @@
 # PyTravel-Harness 阿里云 ECS 日常更新与运维速查手册
 
 > **适用环境**：
+>
 > - **本地开发机**：Windows（项目目录 `d:\java programs\travel_harness`）
 > - **线上服务器**：阿里云 Ubuntu ECS（部署目录 `/opt/pytravel-harness`，GitHub 仓库同步）
 > - **配套脚本**：[scripts/upgrade_ecs.sh](./scripts/upgrade_ecs.sh)
@@ -40,12 +41,13 @@ SSH 连上阿里云服务器后，**整段复制粘贴**下面命令执行即可
 ```bash
 cd /opt/pytravel-harness
 git stash
-git pull origin main
+git pull origin main/git pull https://ghfast.top/https://github.com/dabai-fu/travel_harness.git main
 sed -i 's/\r$//' scripts/*.sh && chmod +x scripts/*.sh
 ./scripts/upgrade_ecs.sh
 ```
 
 > **`./scripts/upgrade_ecs.sh` 会自动帮你完成以下 4 件事**：
+>
 > 1. 保留现有 `.env` 中的密码与密钥，自动把旧的不可用/付费模型名（如 `qwen-turbo` / `qwen-max` / `qwen-vl-max` / `text-embedding-v3`）升级为新模型名，并补全缺失的 MinIO 配置项；
 > 2. 幂等执行 [scripts/migrate_v1_2.sql](./scripts/migrate_v1_2.sql) 数据库增量迁移（只增不删，保留现有数据）；
 > 3. 重新构建 `mock-enterprise`（供 6 个 Python 后端服务复用）和 `frontend` 镜像，按需拉取 `minio`；
@@ -109,6 +111,7 @@ docker compose up -d --force-recreate mock-enterprise tuniu-mcp oa-mcp erp-expen
 ```
 
 > 如果同时改了 **隔离沙箱镜像或依赖**（`docker/sandbox.Dockerfile` 或沙箱执行脚本），再多跑一条：
+>
 > ```bash
 > docker compose build sandbox-pool && docker compose up -d --force-recreate sandbox-pool
 > ```
@@ -125,7 +128,7 @@ tar -czf travel_harness_patch.tar.gz --exclude=".git" --exclude=".env" --exclude
 scp travel_harness_patch.tar.gz root@你的服务器公网IP:/opt/
 ```
 
-2. **在服务器 SSH 终端解压并升级**：
+1. **在服务器 SSH 终端解压并升级**：
 
 ```bash
 cd /opt

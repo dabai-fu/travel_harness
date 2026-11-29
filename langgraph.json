@@ -1,0 +1,11 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "pytravel_master": "./apps/agent_harness/graphs/studio_graphs.py:pytravel_master_graph",
+    "trip_plan_book": "./apps/agent_harness/graphs/studio_graphs.py:trip_plan_book_graph",
+    "policy_info": "./apps/agent_harness/graphs/studio_graphs.py:policy_info_graph",
+    "expense_draft": "./apps/agent_harness/graphs/studio_graphs.py:expense_draft_graph",
+    "budget_insight": "./apps/agent_harness/graphs/studio_graphs.py:budget_insight_graph"
+  },
+  "env": ".env"
+}

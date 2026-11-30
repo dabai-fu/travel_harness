@@ -1,0 +1,95 @@
+# ==============================================================================
+# PyTravel-Harness 服务器纯基础设施编排文件（混合开发模式专用）
+#
+# 适用场景：
+#   - 阿里云 ECS 服务器只保留 4 个重型/有状态中间件容器：
+#       1. postgres  (:5432) —— PostgreSQL 16 + pgvector + RLS
+#       2. redis     (:6379) —— Redis 7（带密码保护）
+#       3. minio     (:9000 S3 API / :9001 控制台) —— 发票对象存储
+#       4. langfuse  (:3000) —— 全链路可观测平台
+#   - 前端、API 网关、OA/ERP/途牛/天气 MCP、Python 沙箱全部改在本地 Windows 运行。
+#
+# 在服务器 /opt/pytravel-harness 目录执行：
+#   docker compose -f docker-compose.infra.yml up -d --remove-orphans
+#
+# 说明：
+#   1. 加上 --remove-orphans 会自动停止并移除旧的 7~8 个业务容器（frontend / api-gateway /
+#      4 个 MCP / mock-enterprise / sandbox-pool），大幅释放服务器内存和 CPU；
+#   2. 复用原有数据卷（pgdata / redisdata / minio_data），绝对不会丢失任何已有数据；
+#   3. ⚠️ 安全铁律：在阿里云安全组放行 5432 / 6379 / 9000 / 9001 / 3000 时，
+#      「授权对象」请填你自己的本机公网 IP（如 x.x.x.x/32），千万不要对 0.0.0.0/0 裸奔开放 5432 和 6379！
+# ==============================================================================
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: pytravel-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pytravel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pytravel_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-pytravel}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/01_init_db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pytravel} -d ${POSTGRES_DB:-pytravel}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    container_name: pytravel-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-pytravel_redis_pass}"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD:-pytravel_redis_pass} ping | grep PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  minio:
+    image: minio/minio:latest
+    container_name: pytravel-minio
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-pytravel_minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-pytravel_minio_pass_2026}
+    command: ["server", "/data", "--console-address", ":9001"]
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/minio/health/live || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  langfuse:
+    image: langfuse/langfuse:2
+    container_name: pytravel-langfuse
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-pytravel}:${POSTGRES_PASSWORD:-pytravel_pass}@postgres:5432/langfuse
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-pytravel-langfuse-secret-change-me}
+      SALT: ${LANGFUSE_SALT:-pytravel-langfuse-salt-change-me}
+      NEXTAUTH_URL: ${LANGFUSE_NEXTAUTH_URL:-http://localhost:3000}
+    ports:
+      - "3000:3000"
+
+volumes:
+  pgdata:
+  redisdata:
+  minio_data:

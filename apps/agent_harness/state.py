@@ -58,6 +58,7 @@ class IntentResult(BaseModel):
     source: Literal["STICKY", "RULE", "VECTOR", "LLM", "LLM_TOOL"]
     direct_route_target: str | None = None
     rewritten_query: str | None = None
+    direct_reply: str | None = None
     extracted_slots: dict[str, Any] = Field(default_factory=dict)
     needs_rewrite: bool = False
     llm_called: bool = False

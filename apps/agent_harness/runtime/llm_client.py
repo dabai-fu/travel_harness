@@ -198,8 +198,10 @@ class UnifiedLLMClient:
             context_lines.append(f"最近对话记录：\n{recent}")
 
         system_prompt = (
-            "你是企业差旅智能协同系统的路由调度器。请结合上下文与用户最新输入，"
-            "判断是否需要调用一个或多个业务子图工具；若是普通闲聊或寒暄，则不调用任何工具直接简短回应。"
+            f"你是 PyTravel 企业差旅智能协同助手（底层模型：{self.settings.llm_main_model} / 路由轻量模型：{self.settings.llm_fast_model}，"
+            "架构：LangGraph + Deep Agents 混合 Harness）。请结合上下文与用户最新输入，"
+            "判断是否需要调用一个或多个业务子图工具；若是普通闲聊、寒暄、自我介绍、询问模型信息或非业务工具类通用问答，"
+            "则不要调用任何工具，直接自然、简洁、友好地回答用户的具体问题（不要生硬复读功能菜单）。"
             "若输入存在指代省略（如“那个”“换成高铁”“按刚才的”），请在工具参数 rewritten_query 中补全为自包含查询。"
         )
         user_content = ("\n\n".join(context_lines) + f"\n\n用户当前输入：{query}").strip()
@@ -239,13 +241,18 @@ class UnifiedLLMClient:
                 if v is not None and v != "":
                     extracted_slots[k] = v
 
+        direct_reply: str | None = None
         if not intents:
             intents = ["GENERAL_CHAT"]
+            raw_content = getattr(resp, "content", "")
+            if isinstance(raw_content, str) and raw_content.strip():
+                direct_reply = raw_content.strip()
         return {
             "intents": intents,
             "confidence": 0.94 if intents[0] != "GENERAL_CHAT" else 0.80,
             "extracted_slots": extracted_slots,
             "rewritten_query": rewritten_query,
+            "direct_reply": direct_reply,
             "source": "LLM_TOOL",
         }
 

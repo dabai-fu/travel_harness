@@ -183,15 +183,19 @@ class AgentRunManager:
                 targets = self.coordinator.resolve_target_subgraphs(intent_res)
 
                 if not targets:
-                    answer = (
-                        "您好，我是 PyTravel 企业差旅智能协同助手（LangGraph + Deep Agents 混合 Harness 架构）。我可以为您处理以下任务：\n"
-                        "1. **行程规划与预订**：比价生成 4 套往返方案（最省钱 / 最省时 / 最合规 / 最舒适），并衔接 OA 审批与途牛分段下单；\n"
-                        "2. **差标与出行指南**：结合您的职级精确查询舱位、住宿、餐补标准与目的地天气；\n"
-                        "3. **发票识别与报销**：上传发票图片自动关联差旅单并生成 ERP 报销草稿；\n"
-                        "4. **部门预算与归因**：按部门权限生成带量价拆分与图表的费控分析报告；\n"
-                        "5. **开放式差旅与费控深度顾问（Deep Agent）**：自主拆解调研计划、隔离委派精算与制度专家子图，产出落盘降本整改方案。"
-                    )
-                    await stream.emit("message", {"delta": answer})
+                    answer = (intent_res.direct_reply or "").strip()
+                    if not answer:
+                        answer = (
+                            "您好，我是 PyTravel 企业差旅智能协同助手（LangGraph + Deep Agents 混合 Harness 架构）。我可以为您处理以下任务：\n"
+                            "1. **行程规划与预订**：比价生成 4 套往返方案（最省钱 / 最省时 / 最合规 / 最舒适），并衔接 OA 审批与途牛分段下单；\n"
+                            "2. **差标与出行指南**：结合您的职级精确查询舱位、住宿、餐补标准与目的地天气；\n"
+                            "3. **发票识别与报销**：上传发票图片自动关联差旅单并生成 ERP 报销草稿；\n"
+                            "4. **部门预算与归因**：按部门权限生成带量价拆分与图表的费控分析报告；\n"
+                            "5. **开放式差旅与费控深度顾问（Deep Agent）**：自主拆解调研计划、隔离委派精算与制度专家子图，产出落盘降本整改方案。"
+                        )
+                    for chunk_start in range(0, len(answer), 24):
+                        await stream.emit_delta("message", answer[chunk_start : chunk_start + 24])
+                    await stream.flush_all()
                     await stream.emit("suggestions", {"questions": QuestionRecommendationService.recommend(None, ctx.role)})
                     saved_msg = await repo.append_message(ctx.tenant_id, conversation_id, "assistant", answer)
                     cost_ms = int((time.perf_counter() - t0) * 1000)

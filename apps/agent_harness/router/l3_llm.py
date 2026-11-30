@@ -70,6 +70,7 @@ class LLMIntentRouter:
                 source="LLM_TOOL",
                 direct_route_target=self._resolve_target(intents),
                 rewritten_query=rewritten if rewritten and rewritten != query else None,
+                direct_reply=res.get("direct_reply"),
                 extracted_slots=dict(res.get("extracted_slots") or {}),
                 needs_rewrite=needs_rw or bool(rewritten),
                 llm_called=True,

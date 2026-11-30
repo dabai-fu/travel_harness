@@ -175,6 +175,9 @@ class InMemoryRedis:
                 if k in self._hashes:
                     del self._hashes[k]
                     count += 1
+                if k in self._streams:
+                    del self._streams[k]
+                    count += 1
             return count
 
     async def expire(self, key: str, seconds: int) -> bool:

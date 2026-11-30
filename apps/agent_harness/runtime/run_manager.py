@@ -31,7 +31,7 @@ from apps.agent_harness.middlewares.langfuse_observability import (
     TenantQuotaExceededError,
 )
 from apps.agent_harness.middlewares.pipeline import bind_context_engineering
-from apps.agent_harness.middlewares.stream_progress import StreamProgressMiddleware
+from apps.agent_harness.middlewares.stream_progress import StreamProgressMiddleware, make_stream_key
 from apps.agent_harness.middlewares.tenant_context import bind_tenant_context
 from apps.agent_harness.runtime.llm_client import UnifiedLLMClient
 from apps.agent_harness.runtime.services import (
@@ -125,6 +125,8 @@ class AgentRunManager:
 
         thread_id = self.make_thread_id(ctx.tenant_id, ctx.user_id, conversation_id)
         await self.cancel_mw.clear_cancel_flag(ctx.tenant_id, thread_id)
+        # 清理上一轮已完成对话遗留在同一 thread_id 的 SSE Stream，防止新一轮从 0-0 重放上一轮的 message/done
+        await get_redis().delete(make_stream_key(ctx.tenant_id, thread_id))
 
         task = asyncio.create_task(
             self._execute_run(ctx, conversation_id, thread_id, user_query, extra_slots or {}, att_ids),

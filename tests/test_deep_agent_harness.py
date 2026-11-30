@@ -185,3 +185,41 @@ async def test_studio_deep_travel_advisor_graph_runs() -> None:
     )
     assert out.get("active_subgraph") == "DeepTravelAdvisorSubgraph"
     assert out.get("final_answer")
+
+
+def test_same_conversation_multi_turn_stream_does_not_replay_first_turn() -> None:
+    """回归测试：同一 conversation_id 连续发送多轮消息，绝不可重放第 1 轮 Redis Stream 的 message/done。"""
+    reset_redis_for_tests()
+    reset_repository_for_tests(auto_seed=True)
+
+    with TestClient(app) as client:
+        login = client.post("/api/auth/login", json={"tenant_id": "T001", "username": "alice", "password": "123456"})
+        assert login.status_code == 200
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+        conv_id = "conv_multi_turn_regression"
+
+        # 第 1 轮：通用问答
+        r1 = client.post("/api/chat/stream", headers=headers, json={"conversation_id": conv_id, "query": "你好"})
+        assert r1.status_code == 200
+        assert "event: done" in r1.text
+
+        # 第 2 轮：同一会话查询差标（必须路由到 PolicyAndInfoSubgraph，不得重放第 1 轮）
+        r2 = client.post(
+            "/api/chat/stream",
+            headers=headers,
+            json={"conversation_id": conv_id, "query": "查询北京的差旅住宿限额和天气"},
+        )
+        assert r2.status_code == 200
+        assert "PolicyAndInfoSubgraph" in r2.text
+        assert "差旅政策与出行指南" in r2.text
+
+        # 第 3 轮：同一会话行程规划（必须触发 TripPlanAndBookSubgraph 与 travel_cards）
+        r3 = client.post(
+            "/api/chat/stream",
+            headers=headers,
+            json={"conversation_id": conv_id, "query": "下周二从上海去北京出差3天，住国贸附近，帮我规划并预订"},
+        )
+        assert r3.status_code == 200
+        assert "TripPlanAndBookSubgraph" in r3.text
+        assert "event: travel_cards" in r3.text
+

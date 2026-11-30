@@ -184,6 +184,16 @@ class AgentRunManager:
 
                 if not targets:
                     answer = (intent_res.direct_reply or "").strip()
+                    if not answer and settings.llm_mode == "openai" and settings.openai_api_key:
+                        answer = (
+                            await UnifiedLLMClient().answer_general_chat(
+                                user_query,
+                                dynamic_context=dynamic_block,
+                                memory_context=memory_block,
+                                rolling_summary=rolling_summary,
+                            )
+                            or ""
+                        )
                     if not answer:
                         answer = (
                             "您好，我是 PyTravel 企业差旅智能协同助手（LangGraph + Deep Agents 混合 Harness 架构）。我可以为您处理以下任务：\n"

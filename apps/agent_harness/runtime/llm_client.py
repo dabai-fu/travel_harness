@@ -247,6 +247,14 @@ class UnifiedLLMClient:
             raw_content = getattr(resp, "content", "")
             if isinstance(raw_content, str) and raw_content.strip():
                 direct_reply = raw_content.strip()
+            elif isinstance(raw_content, list):
+                parts = [
+                    str(b.get("text", "") if isinstance(b, dict) else b)
+                    for b in raw_content
+                ]
+                joined = "".join(parts).strip()
+                if joined:
+                    direct_reply = joined
         return {
             "intents": intents,
             "confidence": 0.94 if intents[0] != "GENERAL_CHAT" else 0.80,
@@ -255,6 +263,38 @@ class UnifiedLLMClient:
             "direct_reply": direct_reply,
             "source": "LLM_TOOL",
         }
+
+    async def answer_general_chat(
+        self,
+        query: str,
+        *,
+        dynamic_context: str = "",
+        memory_context: str = "",
+        rolling_summary: str = "",
+    ) -> str | None:
+        """真实模式下通用闲聊/问答兜底回复（不绑定路由工具，确保一定产出自然文本）。"""
+        if not self._is_real_openai():
+            return None
+        sys_prompt = (
+            f"你是 PyTravel 企业差旅智能协同助手（底层模型：{self.settings.llm_main_model}，"
+            f"路由模型：{self.settings.llm_fast_model}，架构：LangGraph + Deep Agents 混合 Harness）。"
+            "请直接、自然、简洁地回答用户的问题，不要机械复读功能菜单。"
+        )
+        user_prompt = f"历史摘要：{rolling_summary}\n\n用户输入：{query}" if rolling_summary else query
+        msgs = self.pipeline.prepare_messages(
+            system_prompt=sys_prompt,
+            user_prompt=user_prompt,
+            dynamic_block=dynamic_context,
+            memory_block=memory_context,
+        )
+        resp = await self._invoke_with_fallback(msgs, prefer_fast=True, temperature=0.3)
+        raw_content = getattr(resp, "content", "")
+        if isinstance(raw_content, str) and raw_content.strip():
+            return raw_content.strip()
+        if isinstance(raw_content, list):
+            text = "".join(str(b.get("text", "") if isinstance(b, dict) else b) for b in raw_content).strip()
+            return text or None
+        return None
 
     async def classify_intent(self, query: str) -> dict[str, Any]:
         """L3 轻量意图分类器（返回 intents 与 confidence）。"""

@@ -5,7 +5,8 @@
     "trip_plan_book": "./apps/agent_harness/graphs/studio_graphs.py:trip_plan_book_graph",
     "policy_info": "./apps/agent_harness/graphs/studio_graphs.py:policy_info_graph",
     "expense_draft": "./apps/agent_harness/graphs/studio_graphs.py:expense_draft_graph",
-    "budget_insight": "./apps/agent_harness/graphs/studio_graphs.py:budget_insight_graph"
+    "budget_insight": "./apps/agent_harness/graphs/studio_graphs.py:budget_insight_graph",
+    "deep_travel_advisor": "./apps/agent_harness/graphs/studio_graphs.py:deep_travel_advisor_graph"
   },
   "env": ".env"
 }

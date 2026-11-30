@@ -50,6 +50,14 @@ _INTENT_PROTOTYPES: list[tuple[IntentType, str, list[str]]] = [
             "统计一下临期订票带来的额外成本占比",
         ],
     ),
+    (
+        "DEEP_ADVISORY",
+        "DeepTravelAdvisorSubgraph",
+        [
+            "请对各部门差旅超支根因与现行差旅制度漏洞进行深度调研并撰写降本整改方案",
+            "综合评估近季度差旅费用与合规条款给CFO输出一份管理层专项治理报告",
+        ],
+    ),
 ]
 
 

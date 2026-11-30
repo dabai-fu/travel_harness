@@ -1,5 +1,6 @@
 ---
 name: expense-drafting
+description: 当员工上传机票行程单、酒店水单、打车或餐饮发票，请求整理并草拟 ERP 报销单时加载。
 trigger: 当员工上传机票行程单、酒店水单、打车或餐饮发票，请求整理并草拟 ERP 报销单时加载。
 ---
 

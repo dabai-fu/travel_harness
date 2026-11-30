@@ -28,7 +28,8 @@ from apps.common.db import get_repository
 async def parse_and_match_invoices_node(state: BaseAgentState) -> dict[str, Any]:
     """节点 1：从持久对象存储按 file_id 读取票据 -> 多模态识票 -> 自动关联差旅单与途牛预订。"""
     ctx = require_tenant_context()
-    SkillLoader().load_skill_body("expense-drafting")
+    # 验证并预热对应 SKILL.md（extract_invoices_multimodal 阶段由 AgentMiddlewarePipeline 注入正文）
+    _skill_loaded = bool(SkillLoader().load_skill_body("expense-drafting"))
     llm = UnifiedLLMClient()
     repo = get_repository()
 
@@ -81,7 +82,7 @@ async def parse_and_match_invoices_node(state: BaseAgentState) -> dict[str, Any]
     return {
         "expense_invoices": invoices,
         "pending_hitl": hitl.model_dump(),
-        "loaded_skills": ["expense-drafting"],
+        "loaded_skills": ["expense-drafting"] if _skill_loaded else [],
         "active_subgraph": "ExpenseDraftSubgraph",
         "step_count": 1,
         "total_tokens": 220,

@@ -28,12 +28,13 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0.35",
     "asyncpg>=0.30.0",
     "redis>=5.2.0",
-    # LangGraph & LangChain 多智能体编排核心
+    # LangGraph & LangChain & Deep Agents 多智能体 Harness 核心
     "langgraph>=0.2.50",
     "langgraph-checkpoint-postgres>=2.0.0",
     "psycopg[binary,pool]>=3.2.0",
     "langchain-core>=0.3.20",
     "langchain-openai>=0.2.10",
+    "deepagents>=0.7.0",
     # MCP 协议服务端与客户端
     "fastmcp>=2.0.0",
     # 预算沙箱精算与 Docker SDK

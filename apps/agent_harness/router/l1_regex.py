@@ -19,6 +19,10 @@ import time
 
 from apps.agent_harness.state import IntentResult, IntentType
 
+_DEEP_ADVISORY_RE = re.compile(
+    r"(深度分析|深度调研|综合评估|制度漏洞|整改方案|降本方案|给CFO|管理层报告|全面复盘|专项调研)"
+)
+
 _INTENT_PATTERNS: list[tuple[IntentType, str, re.Pattern[str]]] = [
     (
         "BUDGET_INSIGHT",
@@ -74,6 +78,19 @@ class RegexRuleRouter:
             )
 
         needs_rw = contains_coreference(query)
+
+        # 开放式深度调研 / 跨模块管理层整改方案优先交由 DeepTravelAdvisorSubgraph（官方 Deep Agents 闭环）
+        if _DEEP_ADVISORY_RE.search(query) and not needs_rw:
+            return IntentResult(
+                intents=["DEEP_ADVISORY"],
+                confidence=0.95,
+                source="RULE",
+                direct_route_target="DeepTravelAdvisorSubgraph",
+                needs_rewrite=False,
+                llm_called=False,
+                latency_ms=round((time.perf_counter() - t0) * 1000, 3),
+            )
+
         matched: list[tuple[IntentType, str]] = []
         for intent, subgraph, pattern in _INTENT_PATTERNS:
             if pattern.search(query):
@@ -113,5 +130,6 @@ class RegexRuleRouter:
             "PolicyAndInfoSubgraph": "POLICY_INFO",
             "ExpenseDraftSubgraph": "EXPENSE_DRAFT",
             "BudgetInsightSubgraph": "BUDGET_INSIGHT",
+            "DeepTravelAdvisorSubgraph": "DEEP_ADVISORY",
         }
         return mapping.get(subgraph, "GENERAL_CHAT")

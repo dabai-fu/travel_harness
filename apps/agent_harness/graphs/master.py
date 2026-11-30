@@ -13,6 +13,7 @@ from typing import Any
 from langgraph.checkpoint.memory import MemorySaver
 
 from apps.agent_harness.graphs.budget_insight import build_budget_insight_subgraph
+from apps.agent_harness.graphs.deep_advisor import build_deep_advisor_subgraph
 from apps.agent_harness.graphs.expense_draft import build_expense_draft_subgraph
 from apps.agent_harness.graphs.policy_info import build_policy_info_subgraph
 from apps.agent_harness.graphs.trip_plan_book import build_trip_plan_book_subgraph
@@ -42,6 +43,7 @@ class MasterSupervisorCoordinator:
             "PolicyAndInfoSubgraph": build_policy_info_subgraph(checkpointer=checkpointer),
             "ExpenseDraftSubgraph": build_expense_draft_subgraph(checkpointer=checkpointer),
             "BudgetInsightSubgraph": build_budget_insight_subgraph(checkpointer=checkpointer),
+            "DeepTravelAdvisorSubgraph": build_deep_advisor_subgraph(checkpointer=checkpointer),
         }
 
     async def initialize(self) -> None:

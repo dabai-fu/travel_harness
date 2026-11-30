@@ -78,7 +78,8 @@ async def fetch_and_offload_node(state: BaseAgentState) -> dict[str, Any]:
     若出现越权访问平行部门或普通员工查全公司预算，立即在此拦截并拒绝扇出。
     """
     ctx = require_tenant_context()
-    SkillLoader().load_skill_body("budget-fpa-attribution")
+    # 验证并预热对应 SKILL.md（aggregate_and_write 阶段将通过 AgentMiddlewarePipeline 注入正文）
+    _skill_loaded = bool(SkillLoader().load_skill_body("budget-fpa-attribution"))
     query = state.get("effective_query") or state.get("user_query", "")
     extracted = (state.get("intent_result") or {}).get("extracted_slots") or {}
     req_depts = await _extract_requested_depts_dynamic(
@@ -120,7 +121,7 @@ async def fetch_and_offload_node(state: BaseAgentState) -> dict[str, Any]:
             {"artifact_id": export_res["expense_artifact_id"], "type": "csv", "summary": f"消费明细 {export_res['row_count']} 行"},
             {"artifact_id": export_res["budget_artifact_id"], "type": "csv", "summary": "部门预算表"},
         ],
-        "loaded_skills": ["budget-fpa-attribution"],
+        "loaded_skills": ["budget-fpa-attribution"] if _skill_loaded else [],
         "active_subgraph": "BudgetInsightSubgraph",
         "step_count": 1,
     }

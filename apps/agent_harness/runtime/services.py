@@ -233,6 +233,12 @@ class QuestionRecommendationService:
                 "测算将提前预订门槛从3天收紧到5天的降本空间",
                 "发起部门预算超支预警 OA 通知",
             ]
+        if active_subgraph == "DeepTravelAdvisorSubgraph":
+            return [
+                "针对超支最高的部门发起 OA 预算预警通知",
+                "帮我规划下周从上海去北京出差3天的最合规行程",
+                "查看当前职级在二线城市的差旅住宿与交通差标",
+            ]
         if active_subgraph == "ExpenseDraftSubgraph":
             return [
                 "查看我的历史报销草稿状态",

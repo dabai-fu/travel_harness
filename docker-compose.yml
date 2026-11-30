@@ -271,6 +271,39 @@ services:
     ports:
       - "3000:3000"
 
+  langgraph-studio:
+    image: pytravel-backend:1.1.0
+    pull_policy: never
+    profiles: ["studio"]
+    container_name: pytravel-langgraph-studio
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      sandbox-pool:
+        condition: service_started
+      tuniu-mcp:
+        condition: service_started
+      oa-mcp:
+        condition: service_started
+      erp-expense-mcp:
+        condition: service_started
+      weather-mcp:
+        condition: service_started
+    environment:
+      <<: *backend-env
+    volumes:
+      - sandbox_data:/workspace
+      - /var/run/docker.sock:/var/run/docker.sock
+    command:
+      - sh
+      - -c
+      - "command -v langgraph >/dev/null 2>&1 || pip install --no-cache-dir 'langgraph-cli[inmem]>=0.2.0'; exec langgraph dev --host 0.0.0.0 --port 2024 --no-browser"
+    ports:
+      - "127.0.0.1:2024:2024"
+
 volumes:
   pgdata:
   redisdata:

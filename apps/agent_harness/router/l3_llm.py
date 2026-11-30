@@ -24,6 +24,7 @@ INTENT_TO_SUBGRAPH: dict[str, str] = {
     "POLICY_INFO": "PolicyAndInfoSubgraph",
     "EXPENSE_DRAFT": "ExpenseDraftSubgraph",
     "BUDGET_INSIGHT": "BudgetInsightSubgraph",
+    "DEEP_ADVISORY": "DeepTravelAdvisorSubgraph",
 }
 
 

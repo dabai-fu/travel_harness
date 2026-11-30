@@ -27,7 +27,7 @@ RUN if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
 
 WORKDIR /app
 
-COPY pyproject.toml ./
+COPY pyproject.toml langgraph.json ./
 COPY apps ./apps
 COPY scripts ./scripts
 COPY eval ./eval

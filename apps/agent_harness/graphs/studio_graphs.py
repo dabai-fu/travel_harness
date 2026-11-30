@@ -34,6 +34,7 @@ from apps.agent_harness.graphs.budget_insight import (
     verification_node,
     volume_price_worker,
 )
+from apps.agent_harness.graphs.deep_advisor import run_deep_advisor_node
 from apps.agent_harness.graphs.expense_draft import (
     hitl_expense_confirm_node,
     parse_and_match_invoices_node,
@@ -76,15 +77,15 @@ NodeFn = Callable[[BaseAgentState], Awaitable[dict[str, Any]]]
 
 
 def _default_studio_context() -> TenantContext:
-    """Studio 离线/本地可视化调试默认演示身份（研发部主管，具备 4 大子图完整体验权限）。"""
+    """Studio 可视化调试默认演示身份（对齐种子库真实账号 u_mgr_d1 研发与交付中心总监，具备 4 大子图完整权限）。"""
     return TenantContext(
         tenant_id="T001",
-        user_id="u_mgr_1",
+        user_id="u_mgr_d1",
         dept_id="D001",
-        managed_dept_ids=("D001", "D002"),
+        managed_dept_ids=("D001", "D002", "D003"),
         role="DEPT_MANAGER",
-        rank_level="P7",
-        rank_no=7,
+        rank_level="P9",
+        rank_no=9,
         trace_id=f"studio_{uuid.uuid4().hex[:10]}",
     )
 
@@ -227,11 +228,23 @@ def _build_studio_budget_graph():
     return builder.compile()
 
 
-# 4 个独立专家子图（供 Studio 直接单独打开与可视化）
+def _build_studio_deep_advisor_graph():
+    builder = StateGraph(BaseAgentState)
+    builder.add_node(
+        "deep_advisor_harness",
+        _wrap_studio_node(run_deep_advisor_node, append_ai_message=True, persist_input_fields=True),
+    )
+    builder.add_edge(START, "deep_advisor_harness")
+    builder.add_edge("deep_advisor_harness", END)
+    return builder.compile()
+
+
+# 5 个独立专家子图（4 个确定性业务子图 + 1 个官方 Deep Agents 开放深度顾问子图）
 trip_plan_book_graph = _build_studio_trip_graph()
 policy_info_graph = _build_studio_policy_graph()
 expense_draft_graph = _build_studio_expense_graph()
 budget_insight_graph = _build_studio_budget_graph()
+deep_travel_advisor_graph = _build_studio_deep_advisor_graph()
 
 
 async def _studio_intent_router_node(state: BaseAgentState) -> dict[str, Any]:
@@ -297,6 +310,7 @@ def _route_from_studio_master(state: BaseAgentState) -> str:
         "PolicyAndInfoSubgraph": "policy_info",
         "ExpenseDraftSubgraph": "expense_draft",
         "BudgetInsightSubgraph": "budget_insight",
+        "DeepTravelAdvisorSubgraph": "deep_travel_advisor",
     }
     return mapping.get(target, "general_chat")
 
@@ -308,6 +322,7 @@ def _build_studio_master_graph():
     builder.add_node("policy_info", policy_info_graph)
     builder.add_node("expense_draft", expense_draft_graph)
     builder.add_node("budget_insight", budget_insight_graph)
+    builder.add_node("deep_travel_advisor", deep_travel_advisor_graph)
     builder.add_node("general_chat", _studio_general_chat_node)
 
     builder.add_edge(START, "intent_router")
@@ -319,6 +334,7 @@ def _build_studio_master_graph():
             "policy_info": "policy_info",
             "expense_draft": "expense_draft",
             "budget_insight": "budget_insight",
+            "deep_travel_advisor": "deep_travel_advisor",
             "general_chat": "general_chat",
         },
     )
@@ -326,6 +342,7 @@ def _build_studio_master_graph():
     builder.add_edge("policy_info", END)
     builder.add_edge("expense_draft", END)
     builder.add_edge("budget_insight", END)
+    builder.add_edge("deep_travel_advisor", END)
     builder.add_edge("general_chat", END)
     return builder.compile()
 

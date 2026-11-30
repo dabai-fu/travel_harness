@@ -23,6 +23,7 @@ IntentType = Literal[
     "POLICY_INFO",
     "EXPENSE_DRAFT",
     "BUDGET_INSIGHT",
+    "DEEP_ADVISORY",
     "COMPOSITE",
     "GENERAL_CHAT",
 ]
@@ -187,6 +188,8 @@ class BaseAgentState(TypedDict, total=False):
     # 路由与任务规划状态
     intent_result: dict[str, Any] | None
     plan_steps: list[dict[str, Any]]
+    deep_todos: list[dict[str, Any]]
+    deep_workspace_files: list[str]
     active_subgraph: str | None
     loaded_skills: list[str]
 

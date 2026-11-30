@@ -39,14 +39,15 @@ class SkillLoader:
         for skill_md in self.root.glob("*/SKILL.md"):
             name = skill_md.parent.name
             trigger = ""
+            description = ""
             lines = skill_md.read_text(encoding="utf-8").splitlines()
             for line in lines:
-                if line.startswith("trigger:"):
+                if line.startswith("description:"):
+                    description = line.split(":", maxsplit=1)[1].strip().strip('"').strip("'")
+                elif line.startswith("trigger:"):
                     trigger = line.split(":", maxsplit=1)[1].strip().strip('"').strip("'")
-                    break
-            if not trigger:
-                trigger = f"用于处理 {name} 相关差旅协同任务。"
-            self._catalog[name] = SkillMetadata(name=name, trigger=trigger, file_path=skill_md)
+            effective_trigger = description or trigger or f"用于处理 {name} 相关差旅协同任务。"
+            self._catalog[name] = SkillMetadata(name=name, trigger=effective_trigger, file_path=skill_md)
 
     def get_index_prompt(self) -> str:
         """返回供初始 System Prompt 使用的极简元数据索引（仅 name + 1 句话触发条件）。"""

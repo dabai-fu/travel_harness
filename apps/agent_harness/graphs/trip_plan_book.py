@@ -95,7 +95,8 @@ def _detect_conflicts(existing_trips: list[dict[str, Any]], new_start: date, new
 async def extract_slots_node(state: BaseAgentState) -> dict[str, Any]:
     """节点 1：提取行程槽位（融合动态日期、路由 Tool-Calling 槽位与持久工作记忆），缺少目的地时主动追问。"""
     ctx = require_tenant_context()
-    SkillLoader().load_skill_body("trip-planning")
+    # 验证并预热对应 SKILL.md 规范（供后续 LLM 推理管道按需注入与折叠）
+    _skill_loaded = bool(SkillLoader().load_skill_body("trip-planning"))
     repo = get_repository()
     prof = await repo.get_user_profile(ctx.tenant_id, ctx.user_id)
     default_origin = prof["home_city"] if prof else "上海"
@@ -141,7 +142,7 @@ async def extract_slots_node(state: BaseAgentState) -> dict[str, Any]:
         }
     return {
         "trip_slots": merged_slots,
-        "loaded_skills": ["trip-planning"],
+        "loaded_skills": ["trip-planning"] if _skill_loaded else [],
         "active_subgraph": "TripPlanAndBookSubgraph",
         "step_count": 1,
     }

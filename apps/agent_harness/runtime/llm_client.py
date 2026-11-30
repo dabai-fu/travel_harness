@@ -29,6 +29,7 @@ _TOOL_NAME_TO_INTENT: dict[str, str] = {
     "route_policy_info": "POLICY_INFO",
     "route_expense_draft": "EXPENSE_DRAFT",
     "route_budget_insight": "BUDGET_INSIGHT",
+    "route_deep_advisory": "DEEP_ADVISORY",
 }
 
 _ROUTE_TOOLS: list[dict[str, Any]] = [
@@ -93,6 +94,21 @@ _ROUTE_TOOLS: list[dict[str, Any]] = [
                         "description": "指定的部门名称或部门ID列表",
                     },
                     "rewritten_query": {"type": "string", "description": "消解指代后的完整查询"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "route_deep_advisory",
+            "description": "当用户提出开放式、跨模块的深度调研任务（如综合剖析超支根因与制度漏洞、撰写给管理层/CFO的降本整改方案）时调用，启用官方 Deep Agents 自主规划与隔离专家委派闭环。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "fiscal_year": {"type": "integer", "description": "财年，如 2026"},
+                    "fiscal_quarter": {"type": "integer", "description": "财季 1-4"},
+                    "rewritten_query": {"type": "string", "description": "消解指代后的完整调研目标"},
                 },
             },
         },
@@ -212,7 +228,7 @@ class UnifiedLLMClient:
                 args.pop("rewritten_query", None)
             if tname == "route_policy_info" and args.get("city"):
                 extracted_slots["policy_city"] = args.pop("city")
-            if tname == "route_budget_insight":
+            if tname in ("route_budget_insight", "route_deep_advisory"):
                 if args.get("fiscal_year"):
                     extracted_slots["budget_fiscal_year"] = int(args.pop("fiscal_year"))
                 if args.get("fiscal_quarter"):
@@ -242,6 +258,7 @@ class UnifiedLLMClient:
                 "- POLICY_INFO: 差旅政策、差标限额、天气出行指南\n"
                 "- EXPENSE_DRAFT: 上传发票、报销草稿\n"
                 "- BUDGET_INSIGHT: 部门预算执行、超支归因、降本测算\n"
+                "- DEEP_ADVISORY: 开放式跨模块深度调研、制度漏洞排查、管理层/CFO 降本整改方案\n"
                 "- GENERAL_CHAT: 闲聊或无法归类\n"
                 f"用户输入：{query}"
             )
@@ -256,6 +273,8 @@ class UnifiedLLMClient:
                 pass
 
         intents: list[str] = []
+        if any(k in query for k in ("深度分析", "深度调研", "综合评估", "制度漏洞", "整改方案", "降本方案", "给CFO", "管理层报告", "专项调研")):
+            return {"intents": ["DEEP_ADVISORY"], "confidence": 0.94}
         if any(k in query for k in ("出差", "机票", "高铁", "火车", "酒店", "行程", "预订", "订票", "去北京", "去上海", "去深圳")):
             intents.append("TRIP_PLAN_BOOK")
         if any(k in query for k in ("政策", "差标", "标准", "限额", "报销制度", "天气", "穿衣", "补贴", "舱位")):
